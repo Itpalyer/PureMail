@@ -37,11 +37,14 @@ data class MailContact(
 /**
  * 邮件聚合模式（支持用户自主选择）。
  */
-enum class MessageThreadingMode(val displayName: String) {
-    OFF("关闭聚合"),
-    BY_SENDER("同一发送者邮箱聚合"),
-    BY_SUBJECT("同一主题聚合"),
-    BY_CONVERSATION("往来邮件聚合"),
+enum class MessageThreadingMode(val displayName: String, val displayNameEn: String) {
+    OFF("关闭聚合", "Off"),
+    BY_SENDER("同一发送者邮箱聚合", "By Sender"),
+    BY_SUBJECT("同一主题聚合", "By Subject"),
+    BY_CONVERSATION("往来邮件聚合", "By Conversation"),
+    ;
+
+    fun displayName(isEnglish: Boolean): String = if (isEnglish) displayNameEn else displayName
 }
 
 /**
@@ -70,9 +73,13 @@ data class MailSettings(
     val themeMode: PureMailThemeMode = PureMailThemeMode.SYSTEM,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
 ) {
-    fun threadingSummaryText(): String {
+    fun threadingSummaryText(isEnglish: Boolean = false): String {
         val active = enabledThreadingRules.filter { it != MessageThreadingMode.OFF }
-        return if (active.isEmpty()) "已关闭" else active.joinToString(" · ") { it.displayName }
+        return if (active.isEmpty()) {
+            if (isEnglish) "Off" else "已关闭"
+        } else {
+            active.joinToString(" · ") { it.displayName(isEnglish) }
+        }
     }
 
     fun configForProvider(provider: AiProvider): AiApiConfig {

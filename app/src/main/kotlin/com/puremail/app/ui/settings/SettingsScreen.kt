@@ -222,7 +222,7 @@ fun SettingsScreen(
                 PureMailGroupedCard {
                     SettingsNavRow(
                         title = tr("外观主题", "Appearance Theme"),
-                        subtitle = uiState.settings.themeMode.displayName,
+                        subtitle = uiState.settings.themeMode.displayName(isEnglish),
                         onClick = { showThemeDialog = true },
                     )
                     PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -252,7 +252,11 @@ fun SettingsScreen(
                     PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsPickerRow(
                         title = tr("摘要显示", "Preview Lines"),
-                        value = tr("${uiState.settings.previewLines}行", "${uiState.settings.previewLines} lines"),
+                        value = if (isEnglish) {
+                            if (uiState.settings.previewLines == 1) "1 line" else "${uiState.settings.previewLines} lines"
+                        } else {
+                            "${uiState.settings.previewLines}行"
+                        },
                         onClick = onCyclePreviewLines,
                     )
                     PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -270,7 +274,7 @@ fun SettingsScreen(
                     PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsNavRow(
                         title = tr("邮件聚合模式", "Message Threading"),
-                        subtitle = uiState.settings.threadingSummaryText(),
+                        subtitle = uiState.settings.threadingSummaryText(isEnglish),
                         onClick = { showThreadingDialog = true },
                     )
                 }
@@ -445,7 +449,7 @@ fun SettingsScreen(
     if (showThemeDialog) {
         AlertDialog(
             onDismissRequest = { showThemeDialog = false },
-            title = { Text("选择外观主题") },
+            title = { Text(tr("选择外观主题", "Select Theme")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     PureMailThemeMode.entries.forEach { mode ->
@@ -461,7 +465,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = mode.displayName,
+                                text = mode.displayName(isEnglish),
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -469,7 +473,7 @@ fun SettingsScreen(
                             )
                             if (selected) {
                                 Text(
-                                    text = "当前",
+                                    text = tr("当前", "Current"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = PureMailColors.PrimaryBlue,
                                     fontWeight = FontWeight.SemiBold,

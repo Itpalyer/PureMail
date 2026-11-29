@@ -8,11 +8,14 @@ import androidx.compose.ui.graphics.Color
 /**
  * PureMail 全局外观主题模式：随系统 / 白天 / 黑夜 / 护眼。
  */
-enum class PureMailThemeMode(val displayName: String) {
-    SYSTEM("随系统"),
-    LIGHT("白天"),
-    DARK("黑夜"),
-    EYE_CARE("护眼"),
+enum class PureMailThemeMode(val displayName: String, val displayNameEn: String) {
+    SYSTEM("随系统", "Follow System"),
+    LIGHT("白天", "Light"),
+    DARK("黑夜", "Dark"),
+    EYE_CARE("护眼", "Eye Care"),
+    ;
+
+    fun displayName(isEnglish: Boolean): String = if (isEnglish) displayNameEn else displayName
 }
 
 data class PureMailColorPalette(

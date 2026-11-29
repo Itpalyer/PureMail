@@ -50,8 +50,10 @@ import com.puremail.core.designsystem.component.FloatingCircleButton
 import com.puremail.core.designsystem.component.PureMailCard
 import com.puremail.core.designsystem.component.PureMailCardDivider
 import com.puremail.core.designsystem.component.PureMailGroupedCard
+import com.puremail.core.designsystem.theme.LocalIsEnglish
 import com.puremail.core.designsystem.theme.PureMailColors
 import com.puremail.core.designsystem.theme.PureMailShapes
+import com.puremail.core.designsystem.theme.tr
 import com.puremail.core.model.ProtocolType
 import com.puremail.feature.tbqrcode.QrCameraScannerView
 import com.puremail.feature.tbqrcode.TbQrAccount
@@ -111,7 +113,7 @@ fun AddAccountScreen(
             if (step != AddAccountStep.ProviderMenu || canNavigateBack) {
                 FloatingCircleButton(
                     icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    contentDescription = "返回",
+                    contentDescription = tr("返回", "Back"),
                     onClick = {
                         if (step != AddAccountStep.ProviderMenu) {
                             step = AddAccountStep.ProviderMenu
@@ -122,11 +124,12 @@ fun AddAccountScreen(
                 )
                 Spacer(modifier = Modifier.width(14.dp))
             }
+            val isEnglish = LocalIsEnglish.current
             Text(
-                text = when (step) {
-                    AddAccountStep.ProviderMenu -> "添加账号"
-                    is AddAccountStep.ManualForm -> (step as AddAccountStep.ManualForm).preset?.displayName ?: "其他邮箱"
-                    AddAccountStep.ThunderbirdQr -> "Thunderbird 扫码同步"
+                text = when (val cur = step) {
+                    AddAccountStep.ProviderMenu -> tr("添加账号", "Add Account")
+                    is AddAccountStep.ManualForm -> localizedPresetName(cur.preset, isEnglish)
+                    AddAccountStep.ThunderbirdQr -> tr("Thunderbird 扫码同步", "Thunderbird QR Sync")
                 },
                 style = MaterialTheme.typography.titleLarge,
                 color = PureMailColors.TextPrimary,
@@ -194,7 +197,7 @@ private fun ProviderPickerMenu(
                 BrandProviderRow(
                     brandMark = "Mail",
                     brandColor = Color(0xFF1677FF),
-                    title = "QQ 邮箱",
+                    title = tr("QQ 邮箱", "QQ Mail"),
                     subtitle = "mail.qq.com",
                     onClick = { onSelectPreset(preset) },
                 )
@@ -204,7 +207,7 @@ private fun ProviderPickerMenu(
                 BrandProviderRow(
                     brandMark = "163",
                     brandColor = Color(0xFFD92D20),
-                    title = "网易免费邮",
+                    title = tr("网易免费邮", "NetEase 163 Mail"),
                     subtitle = "mail.163.com",
                     onClick = { onSelectPreset(preset) },
                 )
@@ -214,7 +217,7 @@ private fun ProviderPickerMenu(
                 BrandProviderRow(
                     brandMark = "126",
                     brandColor = Color(0xFF1E8E5A),
-                    title = "网易免费邮",
+                    title = tr("网易免费邮", "NetEase 126 Mail"),
                     subtitle = "www.126.com",
                     onClick = { onSelectPreset(preset) },
                 )
@@ -224,7 +227,7 @@ private fun ProviderPickerMenu(
                 BrandProviderRow(
                     brandMark = "139",
                     brandColor = Color(0xFF0E7AE6),
-                    title = "中国移动 139 邮箱",
+                    title = tr("中国移动 139 邮箱", "China Mobile 139 Mail"),
                     subtitle = "mail.10086.cn",
                     onClick = { onSelectPreset(preset) },
                 )
@@ -262,19 +265,19 @@ private fun ProviderPickerMenu(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.QrCodeScanner,
-                    contentDescription = "扫码同步",
+                    contentDescription = tr("扫码同步", "QR Sync"),
                     tint = PureMailColors.PrimaryBlue,
                     modifier = Modifier.size(26.dp),
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = "Thunderbird 扫码同步",
+                        text = tr("Thunderbird 扫码同步", "Thunderbird QR Sync"),
                         style = MaterialTheme.typography.titleMedium,
                         color = PureMailColors.TextPrimary,
                     )
                     Text(
-                        text = "扫描桌面端二维码快速导入账号",
+                        text = tr("扫描桌面端二维码快速导入账号", "Scan desktop QR code to import accounts"),
                         style = MaterialTheme.typography.bodySmall,
                         color = PureMailColors.TextTertiary,
                     )
@@ -292,7 +295,7 @@ private fun ProviderPickerMenu(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "其他邮箱",
+                    text = tr("其他邮箱", "Other Email"),
                     style = MaterialTheme.typography.titleMedium,
                     color = PureMailColors.PrimaryBlue,
                     fontWeight = FontWeight.Medium,
@@ -302,7 +305,10 @@ private fun ProviderPickerMenu(
 
         Spacer(modifier = Modifier.height(28.dp))
         Text(
-            text = "支持标准 IMAP / POP3 / SMTP 协议及 Thunderbird 桌面端同步",
+            text = tr(
+                "支持标准 IMAP / POP3 / SMTP 协议及 Thunderbird 桌面端同步",
+                "Supports standard IMAP / POP3 / SMTP & Thunderbird Desktop QR sync",
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = PureMailColors.TextTertiary,
         )
@@ -387,8 +393,8 @@ private fun ManualAddAccountForm(
                         }
                     }
                 },
-                label = { Text("邮箱地址") },
-                placeholder = { Text("请输入完整邮箱地址") },
+                label = { Text(tr("邮箱地址", "Email Address")) },
+                placeholder = { Text(tr("请输入完整邮箱地址", "Enter your full email address")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -397,7 +403,7 @@ private fun ManualAddAccountForm(
             OutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
-                label = { Text("密码 / 客户端授权码") },
+                label = { Text(tr("密码 / 客户端授权码", "Password / App Password")) },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
@@ -407,12 +413,13 @@ private fun ManualAddAccountForm(
             OutlinedTextField(
                 value = displayName,
                 onValueChange = { displayName = it },
-                label = { Text("发件显示名称（可选）") },
+                label = { Text(tr("发件显示名称（可选）", "Display Name (Optional)")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
             )
 
+            val isEnglish = LocalIsEnglish.current
             selectedPreset?.let { preset ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -420,7 +427,11 @@ private fun ManualAddAccountForm(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "${preset.displayName}（${preset.incomingHost}:${preset.incomingPort}）：${preset.helperTip}",
+                        text = if (isEnglish) {
+                            "${localizedPresetName(preset, true)} (${preset.incomingHost}:${preset.incomingPort}): Use your account password or app-specific authorization code."
+                        } else {
+                            "${preset.displayName}（${preset.incomingHost}:${preset.incomingPort}）：${preset.helperTip}"
+                        },
                         modifier = Modifier.padding(12.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = PureMailColors.PrimaryBlue,
@@ -436,7 +447,7 @@ private fun ManualAddAccountForm(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "服务器设置（IMAP / POP3 / SMTP）",
+                    text = tr("服务器设置（IMAP / POP3 / SMTP）", "Server Settings (IMAP / POP3 / SMTP)"),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
                     color = PureMailColors.TextSecondary,
@@ -452,7 +463,7 @@ private fun ManualAddAccountForm(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterPillChip(
-                            label = "IMAP（推荐）",
+                            label = tr("IMAP（推荐）", "IMAP (Recommended)"),
                             selected = incomingProtocol == ProtocolType.IMAP,
                             onClick = {
                                 incomingProtocol = ProtocolType.IMAP
@@ -474,7 +485,7 @@ private fun ManualAddAccountForm(
                         OutlinedTextField(
                             value = incomingHost,
                             onValueChange = { incomingHost = it },
-                            label = { Text("收件服务器") },
+                            label = { Text(tr("收件服务器", "Incoming Host")) },
                             singleLine = true,
                             modifier = Modifier.weight(2f),
                             shape = RoundedCornerShape(12.dp),
@@ -482,7 +493,7 @@ private fun ManualAddAccountForm(
                         OutlinedTextField(
                             value = incomingPort,
                             onValueChange = { incomingPort = it },
-                            label = { Text("端口") },
+                            label = { Text(tr("端口", "Port")) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
@@ -492,7 +503,7 @@ private fun ManualAddAccountForm(
                         OutlinedTextField(
                             value = outgoingHost,
                             onValueChange = { outgoingHost = it },
-                            label = { Text("发件 SMTP") },
+                            label = { Text(tr("发件 SMTP", "Outgoing SMTP")) },
                             singleLine = true,
                             modifier = Modifier.weight(2f),
                             shape = RoundedCornerShape(12.dp),
@@ -500,7 +511,7 @@ private fun ManualAddAccountForm(
                         OutlinedTextField(
                             value = outgoingPort,
                             onValueChange = { outgoingPort = it },
-                            label = { Text("端口") },
+                            label = { Text(tr("端口", "Port")) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
@@ -534,7 +545,7 @@ private fun ManualAddAccountForm(
                 shape = PureMailShapes.PillCorner,
                 colors = ButtonDefaults.buttonColors(containerColor = PureMailColors.PrimaryBlue),
             ) {
-                Text("登录并添加账号", fontWeight = FontWeight.SemiBold)
+                Text(tr("登录并添加账号", "Sign In & Add Account"), fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -545,6 +556,7 @@ private fun ThunderbirdQrImportSection(
     qrPayloadParser: TbQrPayloadParser,
     onImported: (List<TbQrAccount>) -> Unit,
 ) {
+    val isEnglish = LocalIsEnglish.current
     val merger = remember { TbQrSequenceMerger() }
     var statusText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -556,11 +568,19 @@ private fun ThunderbirdQrImportSection(
             .onSuccess { pkg ->
                 when (val state = merger.addPackage(pkg)) {
                     is TbQrSequenceMerger.MergeState.Progress -> {
-                        statusText = "已扫描分片 ${state.scannedCount}/${state.totalCount}，请继续扫描下一张 Thunderbird 二维码"
+                        statusText = if (isEnglish) {
+                            "Scanned chunk ${state.scannedCount}/${state.totalCount}. Please scan the next QR code."
+                        } else {
+                            "已扫描分片 ${state.scannedCount}/${state.totalCount}，请继续扫描下一张 Thunderbird 二维码"
+                        }
                     }
                     is TbQrSequenceMerger.MergeState.Completed -> {
                         parsedAccounts = state.accounts
-                        statusText = "解析完成！共识别 ${state.accounts.size} 个 Thunderbird 桌面端账号"
+                        statusText = if (isEnglish) {
+                            "Done! Found ${state.accounts.size} Thunderbird desktop account(s)."
+                        } else {
+                            "解析完成！共识别 ${state.accounts.size} 个 Thunderbird 桌面端账号"
+                        }
                     }
                     is TbQrSequenceMerger.MergeState.Error -> {
                         errorText = state.message
@@ -568,7 +588,7 @@ private fun ThunderbirdQrImportSection(
                 }
             }
             .onFailure { err ->
-                errorText = err.message ?: "无法识别为 Thunderbird 同步二维码"
+                errorText = err.message ?: if (isEnglish) "Unrecognized Thunderbird QR code" else "无法识别为 Thunderbird 同步二维码"
             }
     }
 
@@ -578,7 +598,10 @@ private fun ThunderbirdQrImportSection(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "在 Windows 版 Thunderbird 中打开「工具 -> 导出到移动设备」，勾选需要同步的账号并用下方取景框依次扫描屏幕上的二维码。",
+                text = tr(
+                    "在 Windows 版 Thunderbird 中打开「工具 -> 导出到移动设备」，勾选需要同步的账号并用下方取景框依次扫描屏幕上的二维码。",
+                    "In Thunderbird Desktop, open Tools → Export for Mobile, select your accounts, and scan the QR code(s) below.",
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = PureMailColors.TextSecondary,
             )
@@ -662,7 +685,24 @@ private fun ThunderbirdQrImportSection(
             shape = PureMailShapes.PillCorner,
             colors = ButtonDefaults.buttonColors(containerColor = PureMailColors.PrimaryBlue),
         ) {
-            Text("一键导入全部 ${parsedAccounts.size} 个账号", fontWeight = FontWeight.SemiBold)
+            Text(
+                tr("一键导入全部 ${parsedAccounts.size} 个账号", "Import All ${parsedAccounts.size} Account(s)"),
+                fontWeight = FontWeight.SemiBold,
+            )
         }
+    }
+}
+
+private fun localizedPresetName(preset: MailProviderPreset?, isEnglish: Boolean): String {
+    if (preset == null) return if (isEnglish) "Other Email" else "其他邮箱"
+    if (!isEnglish) return preset.displayName
+    return when (preset.id) {
+        "qq" -> "QQ Mail"
+        "163" -> "NetEase 163 Mail"
+        "126" -> "NetEase 126 Mail"
+        "139" -> "China Mobile 139 Mail"
+        "gmail" -> "Gmail"
+        "outlook" -> "Outlook / Exchange"
+        else -> preset.displayName
     }
 }
