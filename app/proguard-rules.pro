@@ -1,0 +1,1 @@
+# PureMail ProGuard rules
