@@ -64,6 +64,7 @@ import com.puremail.core.designsystem.component.PureMailCard
 import com.puremail.core.designsystem.component.PureMailCardDivider
 import com.puremail.core.designsystem.component.ThreadCountBadge
 import com.puremail.core.designsystem.theme.PureMailColors
+import com.puremail.core.designsystem.theme.tr
 import com.puremail.core.model.DownloadState
 import com.puremail.core.model.MailAttachment
 import com.puremail.core.model.MailMessage
@@ -520,7 +521,27 @@ fun MessageDetailScreen(
                             }
                         }
 
-                        if (showTranslatedInPlace && translatedEmail != null) {
+                        if (!detailExtra.isBodyLoaded) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = PureMailColors.PrimaryBlue,
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = tr("正在加载邮件正文…", "Loading email body…"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = PureMailColors.TextSecondary,
+                                )
+                            }
+                        } else if (showTranslatedInPlace && translatedEmail != null) {
                             val translatedHtml = translatedEmail!!.translatedHtml
                             if (!translatedHtml.isNullOrBlank()) {
                                 SafeHtmlWebView(

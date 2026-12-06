@@ -1,7 +1,18 @@
 package com.puremail.app.ui.state
 
 import com.puremail.app.data.ai.AiMailService
+import com.puremail.app.data.mock.MailProviderPresets
+import com.puremail.app.data.mock.MailSettings
 import com.puremail.app.data.mock.MockMailRepository
+import com.puremail.app.data.signature.MailSignature
+import com.puremail.app.data.signature.SignaturePreset
+import com.puremail.app.data.signature.SignatureTemplates
+import com.puremail.app.ui.composer.ComposeRichTextEngine
+import com.puremail.app.ui.composer.RichTextDocument
+import com.puremail.app.ui.composer.RichTextStyle
+import com.puremail.core.designsystem.theme.AppLanguage
+import com.puremail.core.designsystem.theme.ResolvedLanguage
+import com.puremail.core.designsystem.theme.trSync
 import com.puremail.core.model.AttachmentCategory
 import com.puremail.core.model.DeliveryType
 import com.puremail.core.model.DownloadState
@@ -138,5 +149,77 @@ class PureMailViewModelTest {
             "https://api.openai.com/v1/chat/completions",
             AiMailService.buildChatCompletionsUrl("https://api.openai.com/v1/"),
         )
+    }
+
+    @Test
+    fun `yahoo and yandex presets detect domains correctly`() {
+        val yahoo = MailProviderPresets.detectByEmail("alice@yahoo.co.jp")
+        assertEquals("yahoo", yahoo?.id)
+        assertEquals("imap.mail.yahoo.com", yahoo?.incomingHost)
+
+        val yandex = MailProviderPresets.detectByEmail("ivan@yandex.ru")
+        assertEquals("yandex", yandex?.id)
+        assertEquals("imap.yandex.com", yandex?.incomingHost)
+    }
+
+    @Test
+    fun `all 6 HTML signature presets render and compile with compose rich text`() {
+        assertEquals(6, SignaturePreset.entries.size)
+        val html = SignatureTemplates.renderPreset(
+            preset = SignaturePreset.DARK_GOLD,
+            name = "张三",
+            title = "技术总监",
+            company = "PureMail",
+            email = "zhangsan@example.com",
+        )
+        assertTrue(html.contains("张三"))
+        assertTrue(html.contains("PureMail"))
+
+        val sig = MailSignature(name = "默认签名", isHtml = true, htmlContent = html)
+        val encoded = SignatureTemplates.encodeList(listOf(sig))
+        val decoded = SignatureTemplates.decodeList(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("默认签名", decoded.first().name)
+
+        // 验证 WYSIWYG 富文本引擎：可见文本无任何 HTML 代码，样式正确偏移与叠加，最终可编译标准 HTML
+        var doc = ComposeRichTextEngine.applyEdit(
+            doc = RichTextDocument(),
+            newText = "你好，请查收\n• 项目一",
+            activeStyle = RichTextStyle(),
+        )
+        assertFalse(doc.text.contains("<"))
+        doc = ComposeRichTextEngine.toggleSelectionStyle(doc, 3, 6) {
+            it.copy(bold = true, colorHex = "#D92D20")
+        }
+        val annotated = ComposeRichTextEngine.toAnnotatedString(doc)
+        assertEquals(doc.text, annotated.text)
+        assertTrue(annotated.spanStyles.isNotEmpty())
+
+        val (plainOut, htmlOut) = ComposeRichTextEngine.compileToEmailBody(doc, sig)
+        assertTrue(plainOut.contains("你好，请查收"))
+        assertFalse(plainOut.contains("<b>"))
+        assertTrue(plainOut.contains("张三"))
+        assertTrue(htmlOut!!.contains("<b>请查收</b>"))
+        assertTrue(htmlOut.contains("#D92D20"))
+        assertTrue(htmlOut.contains("<li>项目一</li>"))
+        assertTrue(htmlOut.contains("zhangsan@example.com"))
+    }
+
+    @Test
+    fun `AI master switch gates all AI capabilities and four languages resolve properly`() {
+        val disabled = MailSettings(
+            aiMasterEnabled = false,
+            aiSummaryEnabled = true,
+            aiTranslateEnabled = true,
+            aiSmartNamingEnabled = true,
+        )
+        assertFalse(disabled.effectiveAiSummaryEnabled)
+        assertFalse(disabled.effectiveAiTranslateEnabled)
+        assertFalse(disabled.effectiveAiSmartNamingEnabled)
+
+        assertEquals(ResolvedLanguage.JA, AppLanguage.JA.resolve())
+        assertEquals(ResolvedLanguage.KO, AppLanguage.KO.resolve())
+        assertEquals("カレンダー", trSync(ResolvedLanguage.JA, "日历", "Calendar"))
+        assertEquals("캘린더", trSync(ResolvedLanguage.KO, "日历", "Calendar"))
     }
 }

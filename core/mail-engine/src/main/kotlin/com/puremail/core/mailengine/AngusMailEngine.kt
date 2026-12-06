@@ -33,21 +33,30 @@ import jakarta.mail.Multipart
 import jakarta.mail.Part
 import jakarta.mail.UIDFolder
 import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
+import jakarta.mail.internet.MimeMultipart
+import jakarta.mail.internet.MimeUtility
 import jakarta.mail.search.ComparisonTerm
 import jakarta.mail.search.MessageIDTerm
 import jakarta.mail.search.ReceivedDateTerm
 import jakarta.mail.search.SentDateTerm
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPStore
 import java.io.File
 import java.util.Date
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -80,16 +89,25 @@ class AngusMailEngine @Inject constructor(
     private val credentialCipher: CredentialCipher,
 ) : MailEngineContract {
 
-    private val syncMutex = Mutex()
+    private val accountSyncLocks = ConcurrentHashMap<Long, Mutex>()
+    private val bodyLoadLocks = ConcurrentHashMap<Long, Mutex>()
+
+    private fun accountMutex(accountId: Long): Mutex =
+        accountSyncLocks.getOrPut(accountId) { Mutex() }
+
+    private fun bodyMutex(messageId: Long): Mutex =
+        bodyLoadLocks.getOrPut(messageId) { Mutex() }
 
     companion object {
         const val BODY_FILE_PREFIX = "file://"
         private const val MAX_INLINE_HTML_CHARS = 32_000
         private const val MAX_INLINE_TEXT_CHARS = 16_000
-        private const val INITIAL_INBOX_SYNC_LIMIT = 50
+        private const val INITIAL_INBOX_SYNC_LIMIT = 30
+        private const val SECONDARY_FOLDER_SYNC_LIMIT = 20
         private const val DEFAULT_REFRESH_BATCH_SIZE = 20
         private const val SEARCH_WINDOW_DAYS = 90L
         private const val MAX_OPERATION_RETRIES = 5
+        private const val MAX_CONCURRENT_ACCOUNTS = 3
 
         // 与系统通用标准文件夹 ID 保持一致
         const val STD_FOLDER_INBOX = 1L
@@ -173,60 +191,135 @@ class AngusMailEngine @Inject constructor(
         targetFolderId: Long = STD_FOLDER_INBOX,
         targetFolderType: FolderType = FolderType.INBOX,
     ): SyncSummary = withContext(Dispatchers.IO) {
-        syncMutex.withLock {
-            // 自动清理可能由旧版本并发同步遗留的重复邮件
-            runCatching {
-                messageDao.deduplicateByUid()
-                messageDao.deduplicateBySignature()
-            }
+        // 自动清理可能由旧版本并发同步遗留的重复邮件
+        runCatching {
+            messageDao.deduplicateByUid()
+            messageDao.deduplicateBySignature()
+        }
 
-            val prefs = runCatching { settingsDataStore.preferences.first() }.getOrDefault(StoredMailPreferences())
-            val allAccounts = if (targetAccountId != null) {
-                listOfNotNull(accountDao.getById(targetAccountId))
-            } else {
-                accountDao.getAll()
-            }
-            var syncedCount = 0
-            var totalNew = 0
-            var totalOps = 0
-            var skippedDemo = 0
-            val errors = mutableListOf<String>()
+        val prefs = runCatching { settingsDataStore.preferences.first() }.getOrDefault(StoredMailPreferences())
+        val allAccounts = if (targetAccountId != null) {
+            listOfNotNull(accountDao.getById(targetAccountId))
+        } else {
+            accountDao.getAll()
+        }
 
-            for (account in allAccounts) {
-                if (account.incomingHost.isBlank() || account.incomingPassword.isNullOrBlank()) {
-                    skippedDemo++
-                    continue
+        val configuredAccounts = allAccounts.filter { it.incomingHost.isNotBlank() && !it.incomingPassword.isNullOrBlank() }
+        val skippedDemo = allAccounts.size - configuredAccounts.size
+        val semaphore = Semaphore(MAX_CONCURRENT_ACCOUNTS)
+
+        val results = coroutineScope {
+            configuredAccounts.map { account ->
+                async {
+                    semaphore.withPermit {
+                        accountMutex(account.id).withLock {
+                            account to syncSingleAccount(
+                                account = account,
+                                refreshBatchSize = refreshBatchSize,
+                                targetFolderId = targetFolderId,
+                                targetFolderType = targetFolderType,
+                                prefs = prefs,
+                            )
+                        }
+                    }
                 }
-                syncSingleAccount(
-                    account = account,
-                    refreshBatchSize = refreshBatchSize,
-                    targetFolderId = targetFolderId,
-                    targetFolderType = targetFolderType,
-                    prefs = prefs,
-                )
-                    .onSuccess { (newMsgs, opsDone) ->
-                        syncedCount++
-                        totalNew += newMsgs
-                        totalOps += opsDone
-                    }
-                    .onFailure { err ->
-                        val detail = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
-                        errors.add("${account.emailAddress}: $detail")
-                    }
-            }
+            }.awaitAll()
+        }
 
-            SyncSummary(
-                syncedAccounts = syncedCount,
-                newMessages = totalNew,
-                processedOperations = totalOps,
-                skippedDemoAccounts = skippedDemo,
-                errors = errors,
-            )
+        var syncedCount = 0
+        var totalNew = 0
+        var totalOps = 0
+        val errors = mutableListOf<String>()
+
+        for ((account, result) in results) {
+            result.onSuccess { (newMsgs, opsDone) ->
+                syncedCount++
+                totalNew += newMsgs
+                totalOps += opsDone
+            }.onFailure { err ->
+                val detail = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
+                errors.add("${account.emailAddress}: $detail")
+            }
+        }
+
+        SyncSummary(
+            syncedAccounts = syncedCount,
+            newMessages = totalNew,
+            processedOperations = totalOps,
+            skippedDemoAccounts = skippedDemo,
+            errors = errors,
+        )
+    }
+
+    /**
+     * 后台静默同步非收件箱标准文件夹与自建文件夹（首屏收件箱极速出信后异步补齐，绝不阻塞 UI 转圈）。
+     */
+    suspend fun syncSecondaryFoldersInBackground(targetAccountId: Long? = null) = withContext(Dispatchers.IO) {
+        val prefs = runCatching { settingsDataStore.preferences.first() }.getOrDefault(StoredMailPreferences())
+        val accounts = if (targetAccountId != null) {
+            listOfNotNull(accountDao.getById(targetAccountId))
+        } else {
+            accountDao.getAll()
+        }.filter { it.incomingHost.isNotBlank() && !it.incomingPassword.isNullOrBlank() }
+
+        val semaphore = Semaphore(2)
+        coroutineScope {
+            accounts.map { account ->
+                async {
+                    semaphore.withPermit {
+                        accountMutex(account.id).withLock {
+                            runCatching {
+                                val store = connectImapStore(account)
+                                try {
+                                    val discoveredFolders = folderDao.getByAccount(account.id)
+                                        .ifEmpty { discoverAndRegisterFolders(account, store) }
+                                    val secondaryTypes = listOf(
+                                        FolderType.SENT to STD_FOLDER_SENT,
+                                        FolderType.TRASH to STD_FOLDER_TRASH,
+                                        FolderType.DRAFTS to STD_FOLDER_DRAFTS,
+                                        FolderType.SPAM to STD_FOLDER_SPAM,
+                                        FolderType.ARCHIVE to STD_FOLDER_ARCHIVE,
+                                    )
+                                    for ((folderType, stdFolderId) in secondaryTypes) {
+                                        val cursor = discoveredFolders.firstOrNull { it.type == folderType.name } ?: continue
+                                        if (cursor.lastSyncedUid > 0L) continue
+                                        runCatching {
+                                            syncRemoteFolder(
+                                                account = account,
+                                                store = store,
+                                                cursorFolder = cursor,
+                                                targetMessageFolderId = stdFolderId,
+                                                initialLimit = SECONDARY_FOLDER_SYNC_LIMIT,
+                                                prefs = prefs,
+                                            )
+                                        }
+                                    }
+                                    val customFolders = discoveredFolders.filter { it.type == FolderType.CUSTOM.name && it.lastSyncedUid == 0L }
+                                    for (customCursor in customFolders) {
+                                        runCatching {
+                                            syncRemoteFolder(
+                                                account = account,
+                                                store = store,
+                                                cursorFolder = customCursor,
+                                                targetMessageFolderId = customCursor.id,
+                                                initialLimit = SECONDARY_FOLDER_SYNC_LIMIT,
+                                                prefs = prefs,
+                                            )
+                                        }
+                                    }
+                                } finally {
+                                    runCatching { store.close() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
         }
     }
 
     /**
-     * 底部上滑分页加载更早的老邮件（仅限收件箱调用）：每次最多拉取 pageSize 封，按真实时间倒序紧接当前列表末尾。
+     * 底部上滑分页加载更早的老邮件（仅限收件箱调用）：按高序号向低序号分窗扫描，仅拉信头并批量入库。
      */
     suspend fun loadOlderMessages(
         selectedAccountId: Long?,
@@ -237,100 +330,275 @@ class AngusMailEngine @Inject constructor(
         if (folderType != FolderType.INBOX) {
             return@withContext SyncSummary(0, 0, 0, 0, emptyList())
         }
-        syncMutex.withLock {
-            val targetAccounts = if (selectedAccountId != null) {
-                listOfNotNull(accountDao.getById(selectedAccountId))
-            } else {
-                accountDao.getAll()
-            }.filter { it.incomingHost.isNotBlank() && !it.incomingPassword.isNullOrBlank() }
+        val targetAccounts = if (selectedAccountId != null) {
+            listOfNotNull(accountDao.getById(selectedAccountId))
+        } else {
+            accountDao.getAll()
+        }.filter { it.incomingHost.isNotBlank() && !it.incomingPassword.isNullOrBlank() }
 
-            var syncedCount = 0
-            var totalLoaded = 0
-            val errors = mutableListOf<String>()
-            val effectiveFolderId = STD_FOLDER_INBOX
-            val prefs = runCatching { settingsDataStore.preferences.first() }.getOrDefault(StoredMailPreferences())
+        val effectiveFolderId = STD_FOLDER_INBOX
+        val prefs = runCatching { settingsDataStore.preferences.first() }.getOrDefault(StoredMailPreferences())
 
-            for (account in targetAccounts) {
-                runCatching {
-                    val store = connectImapStore(account)
-                    try {
-                        val remotePath = resolveRemoteFolderPath(account.id, effectiveFolderId)
-                        val remoteFolder = store.getFolder(remotePath) as? IMAPFolder
-                            ?: return@runCatching 0
-                        if (!remoteFolder.exists()) return@runCatching 0
-                        remoteFolder.open(Folder.READ_ONLY)
-                        try {
-                            val totalCount = remoteFolder.messageCount
-                            if (totalCount <= 0) return@runCatching 0
+        val results = coroutineScope {
+            targetAccounts.map { account ->
+                async {
+                    accountMutex(account.id).withLock {
+                        account to runCatching {
+                            val store = connectImapStore(account)
+                            try {
+                                val remotePath = resolveRemoteFolderPath(account.id, effectiveFolderId)
+                                val remoteFolder = store.getFolder(remotePath) as? IMAPFolder
+                                    ?: return@runCatching 0
+                                if (!remoteFolder.exists()) return@runCatching 0
+                                remoteFolder.open(Folder.READ_ONLY)
+                                try {
+                                    val totalCount = remoteFolder.messageCount
+                                    if (totalCount <= 0) return@runCatching 0
 
-                            val localUids = messageDao.getUidsByAccountAndFolder(account.id, effectiveFolderId).toHashSet()
-
-                            // 全量 UID 差集分页（零漏信）：先用极轻量 FetchProfile(UID) 拉全箱 UID，绝不按 oldestLocalTs 截断漏信
-                            val allMsgs = remoteFolder.getMessages(1, totalCount)
-                            if (allMsgs.isEmpty()) return@runCatching 0
-
-                            val uidProfile = FetchProfile().apply {
-                                add(UIDFolder.FetchProfileItem.UID)
-                            }
-                            runCatching { remoteFolder.fetch(allMsgs, uidProfile) }
-
-                            val missingCandidates = allMsgs
-                                .map { msg -> msg to runCatching { remoteFolder.getUID(msg) }.getOrDefault(0L) }
-                                .filter { (_, uid) -> uid > 0L && uid !in localUids }
-                                .sortedByDescending { it.second }
-
-                            if (missingCandidates.isEmpty()) return@runCatching 0
-
-                            // 取候选窗口（最多 max(pageSize*3, 120) 封）拉信头并按真实收件时间降序取 pageSize 封
-                            val windowSize = maxOf(pageSize * 3, 120).coerceAtMost(missingCandidates.size)
-                            val candidateMsgs = missingCandidates.take(windowSize).map { it.first }.toTypedArray()
-
-                            val headerProfile = FetchProfile().apply {
-                                add(FetchProfile.Item.FLAGS)
-                                add(FetchProfile.Item.ENVELOPE)
-                            }
-                            runCatching { remoteFolder.fetch(candidateMsgs, headerProfile) }
-
-                            val nextOlderBatch = missingCandidates.take(windowSize)
-                                .map { (msg, uid) ->
-                                    val ts = runCatching { (msg.receivedDate ?: msg.sentDate)?.time }.getOrNull() ?: 0L
-                                    Triple(msg, uid, ts)
-                                }
-                                .sortedWith(compareByDescending<Triple<Message, Long, Long>> { it.third }.thenByDescending { it.second })
-                                .take(pageSize)
-
-                            var loaded = 0
-                            for ((remoteMsg, uid, _) in nextOlderBatch) {
-                                runCatching {
-                                    if (persistSingleRemoteMessage(account, effectiveFolderId, uid, remoteMsg, prefs)) {
-                                        loaded++
+                                    val localUids = messageDao.getUidsByAccountAndFolder(account.id, effectiveFolderId).toHashSet()
+                                    val missingList = mutableListOf<Pair<Message, Long>>()
+                                    val scanChunkSize = maxOf(pageSize * 4, 150)
+                                    var endNum = totalCount
+                                    val uidProfile = FetchProfile().apply {
+                                        add(UIDFolder.FetchProfileItem.UID)
                                     }
+
+                                    // 从最新序号往前分窗扫描 UID，找到足够的未同步老邮件即停，避免上万封邮箱全量扫 UID
+                                    while (endNum >= 1 && missingList.size < pageSize * 3) {
+                                        val startNum = (endNum - scanChunkSize + 1).coerceAtLeast(1)
+                                        val chunk = remoteFolder.getMessages(startNum, endNum)
+                                        if (chunk.isNotEmpty()) {
+                                            runCatching { remoteFolder.fetch(chunk, uidProfile) }
+                                            for (m in chunk) {
+                                                val uid = runCatching { remoteFolder.getUID(m) }.getOrDefault(0L)
+                                                if (uid > 0L && uid !in localUids) {
+                                                    missingList.add(m to uid)
+                                                }
+                                            }
+                                        }
+                                        endNum = startNum - 1
+                                    }
+
+                                    if (missingList.isEmpty()) return@runCatching 0
+
+                                    val candidateWindow = missingList.sortedByDescending { it.second }.take(maxOf(pageSize * 2, 60))
+                                    val candidateMsgs = candidateWindow.map { it.first }.toTypedArray()
+                                    val headerProfile = FetchProfile().apply {
+                                        add(FetchProfile.Item.FLAGS)
+                                        add(FetchProfile.Item.ENVELOPE)
+                                    }
+                                    runCatching { remoteFolder.fetch(candidateMsgs, headerProfile) }
+
+                                    val nextOlderBatch = candidateWindow
+                                        .map { (msg, uid) ->
+                                            val ts = runCatching { (msg.receivedDate ?: msg.sentDate)?.time }.getOrNull() ?: 0L
+                                            Triple(msg, uid, ts)
+                                        }
+                                        .sortedWith(compareByDescending<Triple<Message, Long, Long>> { it.third }.thenByDescending { it.second })
+                                        .take(pageSize)
+
+                                    val toInsert = mutableListOf<MessageEntity>()
+                                    for ((remoteMsg, uid, _) in nextOlderBatch) {
+                                        val headerEntity = buildHeaderOnlyEntity(account, effectiveFolderId, uid, remoteMsg, prefs)
+                                        if (headerEntity != null &&
+                                            messageDao.getByAccountFolderAndUid(account.id, effectiveFolderId, uid) == null &&
+                                            messageDao.findDuplicateBySignature(
+                                                account.id,
+                                                effectiveFolderId,
+                                                headerEntity.senderEmail,
+                                                headerEntity.subject,
+                                                headerEntity.timestampMillis,
+                                            ) == null
+                                        ) {
+                                            toInsert.add(headerEntity)
+                                        }
+                                    }
+                                    if (toInsert.isNotEmpty()) {
+                                        messageDao.insertAll(toInsert)
+                                    }
+                                    toInsert.size
+                                } finally {
+                                    runCatching { remoteFolder.close(false) }
                                 }
+                            } finally {
+                                runCatching { store.close() }
                             }
-                            loaded
-                        } finally {
-                            runCatching { remoteFolder.close(false) }
                         }
-                    } finally {
-                        runCatching { store.close() }
                     }
-                }.onSuccess { loaded ->
-                    syncedCount++
-                    totalLoaded += loaded
-                }.onFailure { err ->
-                    val detail = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
-                    errors.add("${account.emailAddress}: $detail")
+                }
+            }.awaitAll()
+        }
+
+        var syncedCount = 0
+        var totalLoaded = 0
+        val errors = mutableListOf<String>()
+        for ((account, result) in results) {
+            result.onSuccess { loaded ->
+                syncedCount++
+                totalLoaded += loaded
+            }.onFailure { err ->
+                val detail = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
+                errors.add("${account.emailAddress}: $detail")
+            }
+        }
+
+        SyncSummary(
+            syncedAccounts = syncedCount,
+            newMessages = totalLoaded,
+            processedOperations = 0,
+            skippedDemoAccounts = 0,
+            errors = errors,
+        )
+    }
+
+    /**
+     * 第二阶段按需秒载：用户点开未加载正文的邮件时，仅拉取该封单邮件 MIME 正文并补齐附件元数据。
+     */
+    suspend fun ensureMessageBodyLoaded(messageId: Long): Result<MessageEntity> = withContext(Dispatchers.IO) {
+        bodyMutex(messageId).withLock {
+            runCatching {
+                val entity = messageDao.getById(messageId) ?: error("邮件不存在")
+                if (entity.bodyLoaded || entity.serverUid <= 0L) {
+                    return@runCatching entity
+                }
+                val account = accountDao.getById(entity.accountId) ?: error("关联账号不存在")
+                require(account.incomingHost.isNotBlank() && !account.incomingPassword.isNullOrBlank()) {
+                    "缺少收件服务器配置"
+                }
+
+                val store = connectImapStore(account)
+                try {
+                    val remotePath = resolveRemoteFolderPath(account.id, entity.folderId)
+                    val remoteFolder = store.getFolder(remotePath) as? IMAPFolder ?: error("无法打开远程文件夹")
+                    remoteFolder.open(Folder.READ_ONLY)
+                    try {
+                        val remoteMsg = remoteFolder.getMessageByUID(entity.serverUid) ?: error("服务器上未找到原邮件")
+                        applyFullMimeBodyToMessage(account, entity, remoteMsg)
+                    } finally {
+                        runCatching { remoteFolder.close(false) }
+                    }
+                } finally {
+                    runCatching { store.close() }
                 }
             }
+        }
+    }
 
-            SyncSummary(
-                syncedAccounts = syncedCount,
-                newMessages = totalLoaded,
-                processedOperations = 0,
-                skippedDemoAccounts = 0,
-                errors = errors,
+    /**
+     * 后台静默预取最近未下载正文的邮件（复用单个 IMAP 连接），保证点击邮件秒开且不阻塞首屏。
+     */
+    suspend fun prefetchRecentBodies(accountId: Long? = null, limit: Int = 12): Int = withContext(Dispatchers.IO) {
+        val pending = messageDao.getUnloadedBodyMessages(accountId, limit)
+        if (pending.isEmpty()) return@withContext 0
+
+        var loadedCount = 0
+        val byAccount = pending.groupBy { it.accountId }
+        coroutineScope {
+            byAccount.map { (accId, msgs) ->
+                async {
+                    val account = accountDao.getById(accId) ?: return@async 0
+                    if (account.incomingHost.isBlank() || account.incomingPassword.isNullOrBlank()) return@async 0
+                    var accLoaded = 0
+                    runCatching {
+                        val store = connectImapStore(account)
+                        try {
+                            val byFolder = msgs.groupBy { it.folderId }
+                            for ((folderId, folderMsgs) in byFolder) {
+                                val remotePath = resolveRemoteFolderPath(account.id, folderId)
+                                val remoteFolder = store.getFolder(remotePath) as? IMAPFolder ?: continue
+                                if (!remoteFolder.exists()) continue
+                                remoteFolder.open(Folder.READ_ONLY)
+                                try {
+                                    for (msg in folderMsgs) {
+                                        runCatching {
+                                            bodyMutex(msg.id).withLock {
+                                                val freshEntity = messageDao.getById(msg.id)
+                                                if (freshEntity != null && !freshEntity.bodyLoaded && freshEntity.serverUid > 0L) {
+                                                    val remoteMsg = remoteFolder.getMessageByUID(freshEntity.serverUid)
+                                                    if (remoteMsg != null) {
+                                                        applyFullMimeBodyToMessage(account, freshEntity, remoteMsg)
+                                                        accLoaded++
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    runCatching { remoteFolder.close(false) }
+                                }
+                            }
+                        } finally {
+                            runCatching { store.close() }
+                        }
+                    }
+                    accLoaded
+                }
+            }.awaitAll().sum().also { loadedCount = it }
+        }
+        loadedCount
+    }
+
+    private suspend fun applyFullMimeBodyToMessage(
+        account: AccountEntity,
+        entity: MessageEntity,
+        remoteMsg: Message,
+    ): MessageEntity {
+        val extracted = runCatching { MimeMessageExtractor.extract(remoteMsg) }
+            .getOrElse { ExtractedMimeContent("", null, emptyList()) }
+        val sanitized = extracted.htmlBody?.let {
+            runCatching { HtmlSanitizer.sanitize(it, blockRemoteImages = true) }.getOrNull()
+        }
+        val preview = sanitized?.plainTextPreview
+            ?.takeIf { it.isNotBlank() }
+            ?: extracted.plainText.replace(Regex("\\s+"), " ").trim().take(140)
+                .ifBlank { "(无正文摘要)" }
+        val storedHtml = persistBodyIfLarge(
+            accountId = account.id,
+            folderId = entity.folderId,
+            uid = entity.serverUid,
+            rawHtml = sanitized?.safeHtml,
+        )
+        val safeBodyText = extracted.plainText.ifBlank { preview }.take(MAX_INLINE_TEXT_CHARS)
+        val visibleAttachments = extracted.attachments.filter { !it.isInline }
+        val hasBlocked = sanitized?.hasBlockedRemoteImages ?: false
+        val hasAtt = visibleAttachments.isNotEmpty()
+
+        messageDao.updateLoadedBody(
+            id = entity.id,
+            preview = preview,
+            bodyText = safeBodyText,
+            bodyHtml = storedHtml,
+            hasBlockedRemoteImages = hasBlocked,
+            hasAttachments = hasAtt,
+        )
+
+        if (extracted.attachments.isNotEmpty() && attachmentDao.getByMessageId(entity.id).isEmpty()) {
+            attachmentDao.insertAll(
+                extracted.attachments.map { meta ->
+                    AttachmentEntity(
+                        messageId = entity.id,
+                        accountId = account.id,
+                        fileName = meta.fileName,
+                        mimeType = meta.mimeType,
+                        sizeBytes = meta.sizeBytes,
+                        senderName = entity.senderName,
+                        receivedAtMillis = entity.timestampMillis,
+                        category = meta.category.name,
+                        downloadState = DownloadState.CLOUD.name,
+                        partId = meta.partId,
+                        contentId = meta.contentId,
+                    )
+                },
             )
         }
+        return entity.copy(
+            preview = preview,
+            bodyText = safeBodyText,
+            bodyHtml = storedHtml,
+            hasBlockedRemoteImages = hasBlocked,
+            hasAttachments = hasAtt,
+            bodyLoaded = true,
+        )
     }
 
     private suspend fun syncSingleAccount(
@@ -357,7 +625,7 @@ class AngusMailEngine @Inject constructor(
             opsDone = processPendingOperations(account, store)
 
             if (isFirstSync) {
-                // 首次登录：同步大收件箱 + 其余所有标准文件夹与自建文件夹，每个最近 50 封
+                // 首次登录极速出首屏：仅拉取 INBOX 最新信头立刻返回，其余文件夹由后台异步补齐
                 val inboxFolder = discoveredFolders.firstOrNull { it.type == FolderType.INBOX.name }
                 if (inboxFolder != null) {
                     newMessagesCount += syncRemoteFolder(
@@ -368,41 +636,6 @@ class AngusMailEngine @Inject constructor(
                         initialLimit = INITIAL_INBOX_SYNC_LIMIT,
                         prefs = prefs,
                     )
-                }
-
-                val secondaryTypes = listOf(
-                    FolderType.SENT to STD_FOLDER_SENT,
-                    FolderType.TRASH to STD_FOLDER_TRASH,
-                    FolderType.DRAFTS to STD_FOLDER_DRAFTS,
-                    FolderType.SPAM to STD_FOLDER_SPAM,
-                    FolderType.ARCHIVE to STD_FOLDER_ARCHIVE,
-                )
-                for ((folderType, stdFolderId) in secondaryTypes) {
-                    val cursor = discoveredFolders.firstOrNull { it.type == folderType.name } ?: continue
-                    runCatching {
-                        newMessagesCount += syncRemoteFolder(
-                            account = account,
-                            store = store,
-                            cursorFolder = cursor,
-                            targetMessageFolderId = stdFolderId,
-                            initialLimit = INITIAL_INBOX_SYNC_LIMIT,
-                            prefs = prefs,
-                        )
-                    }
-                }
-
-                val customFolders = discoveredFolders.filter { it.type == FolderType.CUSTOM.name }
-                for (customCursor in customFolders) {
-                    runCatching {
-                        newMessagesCount += syncRemoteFolder(
-                            account = account,
-                            store = store,
-                            cursorFolder = customCursor,
-                            targetMessageFolderId = customCursor.id,
-                            initialLimit = INITIAL_INBOX_SYNC_LIMIT,
-                            prefs = prefs,
-                        )
-                    }
                 }
             } else {
                 // 对应文件夹对应刷新机制：仅刷新当前所在文件夹，大收件箱收到新邮件后自动通过 Room SSOT 联动所有小文件夹
@@ -553,13 +786,26 @@ class AngusMailEngine @Inject constructor(
                     .sortedByDescending { it.second }
                     .take(initialLimit)
 
+                val toInsert = mutableListOf<MessageEntity>()
                 for ((remoteMsg, uid) in batch) {
-                    runCatching {
-                        if (persistSingleRemoteMessage(account, targetMessageFolderId, uid, remoteMsg, prefs)) {
-                            newCount++
-                            if (uid > maxUidSuccess) maxUidSuccess = uid
-                        }
+                    val entity = buildHeaderOnlyEntity(account, targetMessageFolderId, uid, remoteMsg, prefs) ?: continue
+                    if (messageDao.getByAccountFolderAndUid(account.id, targetMessageFolderId, uid) != null) continue
+                    if (messageDao.findDuplicateBySignature(
+                            account.id,
+                            targetMessageFolderId,
+                            entity.senderEmail,
+                            entity.subject,
+                            entity.timestampMillis,
+                        ) != null
+                    ) {
+                        continue
                     }
+                    toInsert.add(entity)
+                    if (uid > maxUidSuccess) maxUidSuccess = uid
+                }
+                if (toInsert.isNotEmpty()) {
+                    messageDao.insertAll(toInsert)
+                    newCount += toInsert.size
                 }
                 if (maxUidSuccess > cursorFolder.lastSyncedUid) {
                     folderDao.updateSyncCursor(
@@ -628,9 +874,10 @@ class AngusMailEngine @Inject constructor(
                 .sortedWith(compareByDescending<Triple<Message, Long, Long>> { it.third }.thenByDescending { it.second })
                 .take(initialLimit)
 
-            // 4. 与本地已有 UID 集合求差集：缺哪封补哪封，已有邮件同步远端 FLAGS（防乐观状态闪回）
+            // 4. 与本地已有 UID 集合求差集：缺哪封补哪封，先批量插入信头（第二阶段后台预取+点开秒载正文）
             val localUids = messageDao.getUidsByAccountAndFolder(account.id, targetMessageFolderId).toHashSet()
             var maxUidSuccess = cursorFolder.lastSyncedUid
+            val toInsert = mutableListOf<MessageEntity>()
 
             for ((remoteMsg, uid, _) in sortedLatest) {
                 if (uid <= 0L) continue
@@ -650,19 +897,26 @@ class AngusMailEngine @Inject constructor(
                 }
 
                 runCatching {
-                    val inserted = persistSingleRemoteMessage(
-                        account = account,
-                        targetFolderId = targetMessageFolderId,
-                        uid = uid,
-                        remoteMsg = remoteMsg,
-                        prefs = prefs,
-                    )
-                    if (inserted) {
-                        newCount++
+                    val entity = buildHeaderOnlyEntity(account, targetMessageFolderId, uid, remoteMsg, prefs)
+                    if (entity != null &&
+                        messageDao.getByAccountFolderAndUid(account.id, targetMessageFolderId, uid) == null &&
+                        messageDao.findDuplicateBySignature(
+                            account.id,
+                            targetMessageFolderId,
+                            entity.senderEmail,
+                            entity.subject,
+                            entity.timestampMillis,
+                        ) == null
+                    ) {
+                        toInsert.add(entity)
                         localUids.add(uid)
                         if (uid > maxUidSuccess) maxUidSuccess = uid
                     }
                 }
+            }
+            if (toInsert.isNotEmpty()) {
+                messageDao.insertAll(toInsert)
+                newCount += toInsert.size
             }
 
             // 5. 更新同步游标：推进至 max(maxUidSuccess, uidNext - 1)，确保下次无新邮件时 uidNext 检查瞬间秒停
@@ -684,13 +938,16 @@ class AngusMailEngine @Inject constructor(
         return newCount
     }
 
-    private suspend fun persistSingleRemoteMessage(
+    /**
+     * 第一阶段极速构造仅信头实体（严禁在此调用 remoteMsg.content，避免触发整封邮件网络下载）。
+     */
+    private fun buildHeaderOnlyEntity(
         account: AccountEntity,
         targetFolderId: Long,
         uid: Long,
         remoteMsg: Message,
         prefs: StoredMailPreferences = StoredMailPreferences(),
-    ): Boolean {
+    ): MessageEntity? {
         val fromAddr = runCatching { remoteMsg.from?.firstOrNull() as? InternetAddress }.getOrNull()
         val senderEmail = fromAddr?.address.orEmpty().trim().ifBlank { "unknown@mail" }
         val senderName = fromAddr?.personal
@@ -704,16 +961,6 @@ class AngusMailEngine @Inject constructor(
             ?.trim()
             ?.takeIf { it.isNotBlank() }
             ?: "(无主题)"
-
-        val extracted = runCatching { MimeMessageExtractor.extract(remoteMsg) }
-            .getOrElse { ExtractedMimeContent("", null, emptyList()) }
-        val sanitized = extracted.htmlBody?.let {
-            runCatching { HtmlSanitizer.sanitize(it, blockRemoteImages = true) }.getOrNull()
-        }
-        val preview = sanitized?.plainTextPreview
-            ?.takeIf { it.isNotBlank() }
-            ?: extracted.plainText.replace(Regex("\\s+"), " ").trim().take(140)
-                .ifBlank { "(无正文摘要)" }
 
         val toList = runCatching {
             remoteMsg.getRecipients(Message.RecipientType.TO)
@@ -732,31 +979,14 @@ class AngusMailEngine @Inject constructor(
             else -> DeliveryType.BCC
         }
 
-        val storedHtml = persistBodyIfLarge(
-            accountId = account.id,
-            folderId = targetFolderId,
-            uid = uid,
-            rawHtml = sanitized?.safeHtml,
-        )
-        val safeBodyText = extracted.plainText.ifBlank { preview }.take(MAX_INLINE_TEXT_CHARS)
         val timestamp = runCatching { (remoteMsg.receivedDate ?: remoteMsg.sentDate)?.time }
             .getOrNull() ?: System.currentTimeMillis()
         val subjectTrimmed = subject.take(300)
 
-        // 双重防重校验：先按 UID 查重，再按 (发件人 + 主题 + 时间戳) 签名查重，彻底根除重复拉取 Bug
-        if (uid > 0L && messageDao.getByAccountFolderAndUid(account.id, targetFolderId, uid) != null) {
-            return false
-        }
-        if (messageDao.findDuplicateBySignature(account.id, targetFolderId, senderEmail, subjectTrimmed, timestamp) != null) {
-            return false
-        }
-
         var effectiveFolderId = targetFolderId
         var isRead = runCatching { remoteMsg.isSet(Flags.Flag.SEEN) }.getOrDefault(false)
         var isStarred = runCatching { remoteMsg.isSet(Flags.Flag.FLAGGED) }.getOrDefault(false)
-        val visibleAttachments = extracted.attachments.filter { !it.isInline }
 
-        // 应用本地邮件黑名单与过滤规则（仅针对收件箱新邮件）
         if (effectiveFolderId == STD_FOLDER_INBOX) {
             val senderLower = senderEmail.lowercase()
             val senderDomain = senderLower.substringAfter("@", "")
@@ -786,48 +1016,26 @@ class AngusMailEngine @Inject constructor(
             }
         }
 
-        val insertedId = messageDao.insert(
-            MessageEntity(
-                accountId = account.id,
-                folderId = effectiveFolderId,
-                serverUid = uid,
-                senderName = senderName,
-                senderEmail = senderEmail,
-                toAddresses = toList.joinToString(", ").take(500),
-                ccAddresses = ccList.joinToString(", ").take(500),
-                subject = subjectTrimmed,
-                preview = preview,
-                bodyText = safeBodyText,
-                bodyHtml = storedHtml,
-                hasBlockedRemoteImages = sanitized?.hasBlockedRemoteImages ?: false,
-                timestampMillis = timestamp,
-                isRead = isRead,
-                isStarred = isStarred,
-                hasAttachments = visibleAttachments.isNotEmpty(),
-                deliveryType = delivery.name,
-            ),
+        return MessageEntity(
+            accountId = account.id,
+            folderId = effectiveFolderId,
+            serverUid = uid,
+            senderName = senderName,
+            senderEmail = senderEmail,
+            toAddresses = toList.joinToString(", ").take(500),
+            ccAddresses = ccList.joinToString(", ").take(500),
+            subject = subjectTrimmed,
+            preview = "",
+            bodyText = "",
+            bodyHtml = null,
+            hasBlockedRemoteImages = false,
+            bodyLoaded = false,
+            timestampMillis = timestamp,
+            isRead = isRead,
+            isStarred = isStarred,
+            hasAttachments = false,
+            deliveryType = delivery.name,
         )
-
-        if (extracted.attachments.isNotEmpty()) {
-            attachmentDao.insertAll(
-                extracted.attachments.map { meta ->
-                    AttachmentEntity(
-                        messageId = insertedId,
-                        accountId = account.id,
-                        fileName = meta.fileName,
-                        mimeType = meta.mimeType,
-                        sizeBytes = meta.sizeBytes,
-                        senderName = senderName,
-                        receivedAtMillis = timestamp,
-                        category = meta.category.name,
-                        downloadState = DownloadState.CLOUD.name,
-                        partId = meta.partId,
-                        contentId = meta.contentId,
-                    )
-                },
-            )
-        }
-        return true
     }
 
     private fun persistBodyIfLarge(accountId: Long, folderId: Long, uid: Long, rawHtml: String?): String? {
@@ -882,6 +1090,20 @@ class AngusMailEngine @Inject constructor(
         val domain = fromAddr.substringAfter("@", "puremail.local").ifBlank { "puremail.local" }
         val generatedMessageId = "<puremail.${UUID.randomUUID()}@$domain>"
 
+        val rawHtml = entity.bodyHtml?.let { stored ->
+            if (stored.startsWith(BODY_FILE_PREFIX)) {
+                runCatching { File(stored.removePrefix(BODY_FILE_PREFIX)).takeIf { it.exists() }?.readText(Charsets.UTF_8) }.getOrNull()
+            } else {
+                stored
+            }
+        }
+        val localAttachments = attachmentDao.getByMessageId(entity.id)
+            .mapNotNull { att ->
+                val path = att.localUri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val file = File(path)
+                if (file.exists() && file.isFile) att to file else null
+            }
+
         val session = MailSessionFactory.createSmtpSession(account)
         val mime = object : MimeMessage(session) {
             override fun updateMessageID() {
@@ -889,16 +1111,57 @@ class AngusMailEngine @Inject constructor(
             }
         }.apply {
             setFrom(InternetAddress(fromAddr, account.displayName, "UTF-8"))
-            entity.toAddresses.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { addr ->
+            entity.toAddresses.split(",", ";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { addr ->
                 addRecipient(Message.RecipientType.TO, InternetAddress(addr))
             }
-            entity.ccAddresses.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { addr ->
+            entity.ccAddresses.split(",", ";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { addr ->
                 addRecipient(Message.RecipientType.CC, InternetAddress(addr))
             }
             setHeader("X-Mailer", "PureMail Android")
             sentDate = Date()
             setSubject(entity.subject, "UTF-8")
-            setText(entity.bodyText, "UTF-8")
+
+            val textPart = MimeBodyPart().apply {
+                setText(entity.bodyText, "UTF-8")
+            }
+            val bodyContentPart: MimeBodyPart? = if (!rawHtml.isNullOrBlank()) {
+                val alternative = MimeMultipart("alternative").apply {
+                    addBodyPart(textPart)
+                    addBodyPart(
+                        MimeBodyPart().apply {
+                            setContent(rawHtml, "text/html; charset=UTF-8")
+                        },
+                    )
+                }
+                MimeBodyPart().apply { setContent(alternative) }
+            } else {
+                null
+            }
+
+            if (localAttachments.isNotEmpty()) {
+                val mixed = MimeMultipart("mixed")
+                mixed.addBodyPart(bodyContentPart ?: textPart)
+                for ((att, file) in localAttachments) {
+                    val filePart = MimeBodyPart().apply {
+                        attachFile(file)
+                        setFileName(MimeUtility.encodeText(att.fileName, "UTF-8", "B"))
+                    }
+                    mixed.addBodyPart(filePart)
+                }
+                setContent(mixed)
+            } else if (!rawHtml.isNullOrBlank()) {
+                val alternative = MimeMultipart("alternative").apply {
+                    addBodyPart(textPart)
+                    addBodyPart(
+                        MimeBodyPart().apply {
+                            setContent(rawHtml, "text/html; charset=UTF-8")
+                        },
+                    )
+                }
+                setContent(alternative)
+            } else {
+                setText(entity.bodyText, "UTF-8")
+            }
             saveChanges()
         }
 

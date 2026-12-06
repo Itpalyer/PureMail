@@ -2,13 +2,20 @@ package com.puremail.app.ui.inbox
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,14 +67,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -74,8 +79,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -95,6 +104,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.puremail.app.ui.state.PureMailUiState
@@ -107,8 +117,11 @@ import com.puremail.core.designsystem.component.LetterAvatar
 import com.puremail.core.designsystem.component.PureMailCardDivider
 import com.puremail.core.designsystem.component.PureMailComposeFab
 import com.puremail.core.designsystem.component.ThreadCountBadge
+import com.puremail.core.designsystem.theme.LocalAppLanguage
 import com.puremail.core.designsystem.theme.PureMailColors
 import com.puremail.core.designsystem.theme.PureMailShapes
+import com.puremail.core.designsystem.theme.tr
+import com.puremail.core.designsystem.theme.trSync
 import com.puremail.core.model.FolderType
 import com.puremail.core.model.MailFilter
 import com.puremail.core.model.MailMessage
@@ -229,8 +242,11 @@ fun InboxScreen(
         }
     }
 
-    val groupedMessages = remember(uiState.visibleMessages) {
-        groupMessagesByDateSection(uiState.visibleMessages)
+    val appLang = LocalAppLanguage.current
+    val groupedMessages = remember(uiState.visibleMessages, appLang) {
+        groupMessagesByDateSection(uiState.visibleMessages).map { (rawSection, list) ->
+            trSync(appLang, rawSection, rawSection) to list
+        }
     }
 
     val activeFilterCount = remember(uiState.filter) { countActiveFilters(uiState.filter) }
@@ -292,7 +308,11 @@ fun InboxScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (isSyncing) "正在同步邮箱邮件…" else "当前文件夹暂无邮件，向下拉动可悬空刷新",
+                        text = if (isSyncing) {
+                            tr("正在同步邮箱邮件…", "Syncing emails…")
+                        } else {
+                            tr("当前文件夹暂无邮件，向下拉动可悬空刷新", "No emails here. Pull down to refresh.")
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = PureMailColors.TextTertiary,
                     )
@@ -373,84 +393,12 @@ fun InboxScreen(
                                 if (isSelectionMode) {
                                     rowContent()
                                 } else {
-                                    // 用 rememberUpdatedState 避免 SwipeToDismissBox 闭包过期导致连续右滑状态错乱
-                                    val latestIsRead by rememberUpdatedState(message.isRead)
-                                    val latestToggleRead by rememberUpdatedState(onSwipeToggleRead)
-                                    val latestDelete by rememberUpdatedState(onSwipeDelete)
-                                    val dismissState = rememberSwipeToDismissBoxState(
-                                        positionalThreshold = { totalDistance -> totalDistance * 0.48f },
-                                        confirmValueChange = { target ->
-                                            when (target) {
-                                                SwipeToDismissBoxValue.StartToEnd -> {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    latestToggleRead(message.id, !latestIsRead)
-                                                    false
-                                                }
-                                                SwipeToDismissBoxValue.EndToStart -> {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    latestDelete(message.id)
-                                                    false
-                                                }
-                                                SwipeToDismissBoxValue.Settled -> false
-                                            }
-                                        },
+                                    PureMailSwipeActionRow(
+                                        isRead = message.isRead,
+                                        onToggleRead = { onSwipeToggleRead(message.id, !message.isRead) },
+                                        onDelete = { onSwipeDelete(message.id) },
+                                        content = rowContent,
                                     )
-                                    SwipeToDismissBox(
-                                        state = dismissState,
-                                        backgroundContent = {
-                                            val dir = dismissState.dismissDirection
-                                            val bgColor = when (dir) {
-                                                SwipeToDismissBoxValue.StartToEnd -> PureMailColors.PrimaryBlue
-                                                SwipeToDismissBoxValue.EndToStart -> Color(0xFFD92D20)
-                                                else -> Color.Transparent
-                                            }
-                                            val align = when (dir) {
-                                                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-                                                else -> Alignment.CenterEnd
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(bgColor)
-                                                    .padding(horizontal = 24.dp),
-                                                contentAlignment = align,
-                                            ) {
-                                                if (dir == SwipeToDismissBoxValue.StartToEnd) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Icon(
-                                                            imageVector = Icons.Outlined.Drafts,
-                                                            contentDescription = null,
-                                                            tint = Color.White,
-                                                        )
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Text(
-                                                            text = if (message.isRead) "标为未读" else "标为已读",
-                                                            color = Color.White,
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                        )
-                                                    }
-                                                } else if (dir == SwipeToDismissBoxValue.EndToStart) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Text(
-                                                            text = "删除",
-                                                            color = Color.White,
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                        )
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Icon(
-                                                            imageVector = Icons.Outlined.DeleteOutline,
-                                                            contentDescription = null,
-                                                            tint = Color.White,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    ) {
-                                        rowContent()
-                                    }
                                 }
                                 if (index < sectionMessages.lastIndex) {
                                     PureMailCardDivider(
@@ -557,7 +505,7 @@ fun InboxScreen(
                             color = PureMailColors.TextPrimary,
                         )
                         Text(
-                            text = "按住左侧勾选区上下滑动可连续多选",
+                            text = tr("按住左侧勾选区上下滑动可连续多选", "Drag along left checkboxes to multi-select"),
                             style = MaterialTheme.typography.bodySmall,
                             color = PureMailColors.TextTertiary,
                         )
@@ -573,7 +521,7 @@ fun InboxScreen(
                         },
                     ) {
                         Text(
-                            text = if (allSelected) "取消全选" else "全选",
+                            text = if (allSelected) tr("取消全选", "Deselect All") else tr("全选", "Select All"),
                             color = PureMailColors.PrimaryBlue,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -592,16 +540,26 @@ fun InboxScreen(
                         onClick = onOpenDrawer,
                     )
                     Spacer(modifier = Modifier.width(14.dp))
+                    val localizedFolderTitle = if (uiState.selectedFolderType == FolderType.CUSTOM) {
+                        uiState.currentFolderTitle
+                    } else {
+                        trSync(appLang, uiState.currentFolderTitle, uiState.currentFolderTitle)
+                    }
+                    val localizedAccountTitle = if (uiState.selectedAccountId == null) {
+                        tr("全部邮箱", "All Mailboxes")
+                    } else {
+                        uiState.currentAccountTitle
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = uiState.currentFolderTitle,
+                            text = localizedFolderTitle,
                             style = MaterialTheme.typography.titleLarge,
                             color = PureMailColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = uiState.currentAccountTitle,
+                            text = localizedAccountTitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = PureMailColors.TextTertiary,
                             maxLines = 1,
@@ -613,14 +571,14 @@ fun InboxScreen(
                             IconButton(onClick = { onToggleSearch(!uiState.isSearchActive) }) {
                                 Icon(
                                     imageVector = if (uiState.isSearchActive) Icons.Rounded.Close else Icons.Rounded.Search,
-                                    contentDescription = "搜索",
+                                    contentDescription = tr("搜索", "Search"),
                                     tint = PureMailColors.TextPrimary,
                                 )
                             }
                             IconButton(onClick = { moreMenuExpanded = true }) {
                                 Icon(
                                     imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "更多",
+                                    contentDescription = tr("更多", "More"),
                                     tint = PureMailColors.TextPrimary,
                                 )
                             }
@@ -632,21 +590,21 @@ fun InboxScreen(
                             containerColor = PureMailColors.CardSurface,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("附件", style = MaterialTheme.typography.bodyLarge) },
+                                text = { Text(tr("附件", "Attachments"), style = MaterialTheme.typography.bodyLarge) },
                                 onClick = {
                                     moreMenuExpanded = false
                                     onOpenAttachments()
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("编辑", style = MaterialTheme.typography.bodyLarge) },
+                                text = { Text(tr("编辑", "Edit"), style = MaterialTheme.typography.bodyLarge) },
                                 onClick = {
                                     moreMenuExpanded = false
                                     isSelectionMode = true
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("设置", style = MaterialTheme.typography.bodyLarge) },
+                                text = { Text(tr("设置", "Settings"), style = MaterialTheme.typography.bodyLarge) },
                                 onClick = {
                                     moreMenuExpanded = false
                                     onOpenSettings()
@@ -663,7 +621,7 @@ fun InboxScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp),
-                        placeholder = { Text("搜索发件人、主题或正文摘要") },
+                        placeholder = { Text(tr("搜索发件人、主题或正文摘要", "Search sender, subject or preview")) },
                         singleLine = true,
                         shape = PureMailShapes.PillCorner,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -675,7 +633,7 @@ fun InboxScreen(
                         trailingIcon = {
                             if (uiState.searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { onSearchQueryChange("") }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "清空")
+                                    Icon(Icons.Rounded.Close, contentDescription = tr("清空", "Clear"))
                                 }
                             }
                         },
@@ -690,21 +648,21 @@ fun InboxScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilterPillChip(
-                        label = "未读",
+                        label = tr("未读", "Unread"),
                         selected = uiState.filter.onlyUnread,
                         onClick = onToggleUnread,
                         unselectedColor = PureMailColors.CanvasBg.copy(alpha = 0.9f),
                         modifier = Modifier.weight(1f),
                     )
                     FilterPillChip(
-                        label = "星标",
+                        label = tr("星标", "Starred"),
                         selected = uiState.filter.onlyStarred,
                         onClick = onToggleStarred,
                         unselectedColor = PureMailColors.CanvasBg.copy(alpha = 0.9f),
                         modifier = Modifier.weight(1f),
                     )
                     FilterPillChip(
-                        label = "附件",
+                        label = tr("附件", "Attachments"),
                         selected = uiState.filter.onlyHasAttachment,
                         onClick = onToggleAttachment,
                         unselectedColor = PureMailColors.CanvasBg.copy(alpha = 0.9f),
@@ -806,7 +764,7 @@ fun InboxScreen(
                     if (isTrashFolder) {
                         BatchActionItem(
                             icon = Icons.Rounded.RestoreFromTrash,
-                            label = "撤销删除",
+                            label = tr("撤销删除", "Restore"),
                             enabled = selectedIds.isNotEmpty(),
                             tint = PureMailColors.PrimaryBlue,
                         ) {
@@ -815,14 +773,14 @@ fun InboxScreen(
                         }
                         BatchActionItem(
                             icon = Icons.Outlined.DriveFileMove,
-                            label = "移动",
+                            label = tr("移动", "Move"),
                             enabled = selectedIds.isNotEmpty(),
                         ) {
                             showMoveFolderDialog = true
                         }
                         BatchActionItem(
                             icon = Icons.Outlined.DeleteOutline,
-                            label = "彻底删除",
+                            label = tr("彻底删除", "Delete Forever"),
                             enabled = selectedIds.isNotEmpty(),
                             tint = Color(0xFFD92D20),
                         ) {
@@ -831,7 +789,7 @@ fun InboxScreen(
                     } else {
                         BatchActionItem(
                             icon = Icons.Outlined.Drafts,
-                            label = if (allSelectedRead) "标未读" else "标已读",
+                            label = if (allSelectedRead) tr("标未读", "Unread") else tr("标已读", "Read"),
                             enabled = selectedIds.isNotEmpty(),
                         ) {
                             onBatchMarkRead(selectedIds, !allSelectedRead)
@@ -839,7 +797,7 @@ fun InboxScreen(
                         }
                         BatchActionItem(
                             icon = if (allSelectedStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
-                            label = if (allSelectedStarred) "取消星标" else "星标",
+                            label = if (allSelectedStarred) tr("取消星标", "Unstar") else tr("星标", "Star"),
                             enabled = selectedIds.isNotEmpty(),
                             tint = if (allSelectedStarred) Color(0xFFF5A623) else PureMailColors.TextPrimary,
                         ) {
@@ -848,21 +806,21 @@ fun InboxScreen(
                         }
                         BatchActionItem(
                             icon = Icons.Outlined.DriveFileMove,
-                            label = "移动",
+                            label = tr("移动", "Move"),
                             enabled = selectedIds.isNotEmpty(),
                         ) {
                             showMoveFolderDialog = true
                         }
                         BatchActionItem(
                             icon = Icons.Outlined.Archive,
-                            label = "归档",
+                            label = tr("归档", "Archive"),
                             enabled = selectedIds.isNotEmpty(),
                         ) {
                             pendingRiskAction = BatchRiskAction.ARCHIVE
                         }
                         BatchActionItem(
                             icon = Icons.Outlined.DeleteOutline,
-                            label = "删除",
+                            label = tr("删除", "Delete"),
                             enabled = selectedIds.isNotEmpty(),
                             tint = Color(0xFFD92D20),
                         ) {
@@ -985,6 +943,164 @@ fun InboxScreen(
                 }
             },
         )
+    }
+}
+
+/**
+ * 统一防抖跟手滑动组件：
+ * - 越过阈值瞬间仅震动 1 次并切换为就绪状态，按住悬空绝不重复触发/震动；
+ * - 拖回阈值内自动取消就绪；
+ * - 仅在越过阈值后松手才真正执行标已读/未读或删除。
+ */
+@Composable
+private fun PureMailSwipeActionRow(
+    isRead: Boolean,
+    onToggleRead: () -> Unit,
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val thresholdPx = with(density) { 74.dp.toPx() }
+    val cancelThresholdPx = thresholdPx * 0.80f
+    val maxOffsetPx = with(density) { 112.dp.toPx() }
+
+    val offsetX = remember { Animatable(0f) }
+    var armedDir by remember { mutableIntStateOf(0) } // 0=未就绪, 1=右滑标已读/未读, -1=左滑删除
+
+    val latestToggleRead by rememberUpdatedState(onToggleRead)
+    val latestDelete by rememberUpdatedState(onDelete)
+
+    val draggableState = rememberDraggableState { delta ->
+        val rawNext = offsetX.value + delta
+        // 超过阈值后施加阻尼，防止滑过头，同时保留跟手悬空感
+        val damped = if (abs(rawNext) > thresholdPx) {
+            val overflow = abs(rawNext) - thresholdPx
+            val sign = if (rawNext >= 0f) 1f else -1f
+            sign * (thresholdPx + overflow * 0.35f)
+        } else {
+            rawNext
+        }.coerceIn(-maxOffsetPx, maxOffsetPx)
+
+        scope.launch {
+            offsetX.snapTo(damped)
+        }
+
+        if (damped >= thresholdPx && armedDir != 1) {
+            armedDir = 1
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        } else if (damped <= -thresholdPx && armedDir != -1) {
+            armedDir = -1
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        } else if (abs(damped) < cancelThresholdPx && armedDir != 0) {
+            armedDir = 0
+        }
+    }
+
+    val currentOffset = offsetX.value
+    val isRight = currentOffset > 0f
+    val isLeft = currentOffset < 0f
+    val iconScale by animateFloatAsState(
+        targetValue = if (armedDir != 0) 1.18f else 0.92f,
+        label = "swipe_icon_scale",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .draggable(
+                state = draggableState,
+                orientation = Orientation.Horizontal,
+                onDragStopped = {
+                    val trigger = armedDir
+                    armedDir = 0
+                    if (trigger == 1) {
+                        latestToggleRead()
+                    } else if (trigger == -1) {
+                        latestDelete()
+                    }
+                    scope.launch {
+                        offsetX.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        )
+                    }
+                },
+            ),
+    ) {
+        if (isRight || isLeft) {
+            val bgColor = when {
+                isRight && armedDir == 1 -> PureMailColors.PrimaryBlue
+                isRight -> PureMailColors.PrimaryBlue.copy(alpha = 0.72f)
+                isLeft && armedDir == -1 -> Color(0xFFD92D20)
+                else -> Color(0xFFD92D20).copy(alpha = 0.72f)
+            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(bgColor)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = if (isRight) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                if (isRight) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Drafts,
+                            contentDescription = null,
+                            tint = Color.White,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                armedDir == 1 && isRead -> tr("松手标为未读", "Release to Unread")
+                                armedDir == 1 -> tr("松手标为已读", "Release to Read")
+                                isRead -> tr("标为未读", "Mark Unread")
+                                else -> tr("标为已读", "Mark Read")
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        },
+                    ) {
+                        Text(
+                            text = if (armedDir == -1) tr("松手删除", "Release to Delete") else tr("删除", "Delete"),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(currentOffset.roundToInt(), 0) }
+                .background(PureMailColors.CardSurface),
+        ) {
+            content()
+        }
     }
 }
 
@@ -1144,15 +1260,16 @@ private fun MessageListRow(
                 }
             }
 
-            Spacer(modifier = Modifier.height(3.dp))
-
-            Text(
-                text = message.preview,
-                style = MaterialTheme.typography.bodySmall,
-                color = PureMailColors.TextTertiary,
-                maxLines = previewLines,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (message.preview.isNotBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = message.preview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = PureMailColors.TextTertiary,
+                    maxLines = previewLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

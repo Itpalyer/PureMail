@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Close
@@ -54,6 +55,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.puremail.app.data.mock.MailContact
+import com.puremail.app.ui.calendar.ExternalSyncProfilesDialog
+import com.puremail.core.database.entity.SyncProfileEntity
 import com.puremail.core.designsystem.component.FilterPillChip
 import com.puremail.core.designsystem.component.FloatingCapsuleBar
 import com.puremail.core.designsystem.component.FloatingCircleButton
@@ -72,17 +75,22 @@ import com.puremail.core.designsystem.theme.tr
 @Composable
 fun ContactsScreen(
     contacts: List<MailContact>,
+    syncProfiles: List<SyncProfileEntity> = emptyList(),
     onClose: () -> Unit,
     onToggleVip: (Long) -> Unit,
     onComposeToContact: (MailContact) -> Unit,
     onAddContact: (name: String, email: String, note: String) -> Unit = { _, _, _ -> },
     onDeleteContact: (Long) -> Unit = {},
+    onAddSyncProfile: (name: String, protocol: String, serverUrl: String, username: String, password: String, syncCalendar: Boolean, syncContacts: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    onSyncProfileNow: (Long) -> Unit = {},
+    onDeleteSyncProfile: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var onlyVip by remember { mutableStateOf(false) }
     var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showSyncDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -203,6 +211,13 @@ fun ContactsScreen(
                     color = PureMailColors.TextPrimary,
                 )
                 FloatingCapsuleBar {
+                    IconButton(onClick = { showSyncDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudSync,
+                            contentDescription = tr("Exchange / CardDAV 同步", "Exchange / CardDAV Sync"),
+                            tint = PureMailColors.TextPrimary,
+                        )
+                    }
                     IconButton(onClick = { showAddDialog = true }) {
                         Icon(
                             imageVector = Icons.Rounded.PersonAdd,
@@ -314,6 +329,16 @@ fun ContactsScreen(
                     Text(tr("取消", "Cancel"))
                 }
             },
+        )
+    }
+
+    if (showSyncDialog) {
+        ExternalSyncProfilesDialog(
+            profiles = syncProfiles,
+            onDismiss = { showSyncDialog = false },
+            onAddProfile = onAddSyncProfile,
+            onSyncProfileNow = onSyncProfileNow,
+            onDeleteProfile = onDeleteSyncProfile,
         )
     }
 }

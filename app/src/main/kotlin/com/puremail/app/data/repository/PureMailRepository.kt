@@ -8,19 +8,24 @@ import com.puremail.app.data.mock.MailSettings
 import com.puremail.app.data.mock.MessageDetailExtra
 import com.puremail.app.data.mock.MessageThreadingMode
 import com.puremail.app.data.mock.MockMailRepository
+import com.puremail.app.data.signature.SignatureTemplates
 import com.puremail.core.database.dao.AccountDao
 import com.puremail.core.database.dao.AttachmentDao
+import com.puremail.core.database.dao.CalendarEventDao
 import com.puremail.core.database.dao.ContactDao
 import com.puremail.core.database.dao.FolderDao
 import com.puremail.core.database.dao.MessageDao
 import com.puremail.core.database.dao.OperationDao
+import com.puremail.core.database.dao.SyncProfileDao
 import com.puremail.core.database.entity.AccountAliasEntity
 import com.puremail.core.database.entity.AccountEntity
 import com.puremail.core.database.entity.AttachmentEntity
+import com.puremail.core.database.entity.CalendarEventEntity
 import com.puremail.core.database.entity.ContactEntity
 import com.puremail.core.database.entity.FolderEntity
 import com.puremail.core.database.entity.MessageEntity
 import com.puremail.core.database.entity.OperationEntity
+import com.puremail.core.database.entity.SyncProfileEntity
 import com.puremail.core.database.prefs.SettingsDataStore
 import com.puremail.core.database.security.CredentialCipher
 import com.puremail.core.designsystem.theme.AppLanguage
@@ -57,6 +62,8 @@ class PureMailRepository @Inject constructor(
     private val attachmentDao: AttachmentDao,
     private val contactDao: ContactDao,
     private val operationDao: OperationDao,
+    private val calendarEventDao: CalendarEventDao,
+    private val syncProfileDao: SyncProfileDao,
     private val settingsDataStore: SettingsDataStore,
     private val credentialCipher: CredentialCipher,
     private val seedSource: MockMailRepository,
@@ -118,9 +125,14 @@ class PureMailRepository @Inject constructor(
                 isCalendarInvite = row.isCalendarInvite,
                 deliveryType = runCatching { DeliveryType.valueOf(row.deliveryType) }.getOrDefault(DeliveryType.TO),
                 threadCount = row.threadCount,
+                bodyLoaded = row.bodyLoaded,
             )
         }
     }
+
+    val calendarEvents: Flow<List<CalendarEventEntity>> = calendarEventDao.observeAll()
+
+    val syncProfiles: Flow<List<SyncProfileEntity>> = syncProfileDao.observeAll()
 
     val attachments: Flow<List<MailAttachment>> = attachmentDao.observeAll().map { list ->
         list.map { entity ->
@@ -203,6 +215,10 @@ class PureMailRepository @Inject constructor(
                 .getOrDefault(PureMailThemeMode.SYSTEM),
             appLanguage = runCatching { AppLanguage.valueOf(prefs.appLanguageName) }
                 .getOrDefault(AppLanguage.SYSTEM),
+            aiMasterEnabled = prefs.aiMasterEnabled,
+            signatureEnabled = prefs.signatureEnabled,
+            signatures = SignatureTemplates.decodeList(prefs.signaturesJson),
+            defaultSignatureId = prefs.defaultSignatureId,
         )
     }
 
@@ -249,9 +265,49 @@ class PureMailRepository @Inject constructor(
                 bodyHtml = resolvedHtml,
                 hasBlockedRemoteImages = entity.hasBlockedRemoteImages,
                 aiSummary = entity.aiSummary,
+                isBodyLoaded = entity.bodyLoaded,
             )
         }
         return seedSource.getDetailExtra(message)
+    }
+
+    suspend fun saveCalendarEvent(event: CalendarEventEntity): Long {
+        return calendarEventDao.insert(event)
+    }
+
+    suspend fun toggleCalendarTaskCompleted(eventId: Long, completed: Boolean) {
+        calendarEventDao.updateCompleted(eventId, completed)
+    }
+
+    suspend fun deleteCalendarEvent(eventId: Long) {
+        calendarEventDao.deleteById(eventId)
+    }
+
+    suspend fun addSyncProfile(
+        name: String,
+        protocol: String,
+        serverUrl: String,
+        username: String,
+        password: String,
+        syncCalendar: Boolean,
+        syncContacts: Boolean,
+    ): Long {
+        val encrypted = credentialCipher.encrypt(password)
+        return syncProfileDao.insert(
+            SyncProfileEntity(
+                name = name.trim(),
+                protocol = protocol.trim().uppercase(),
+                serverUrl = serverUrl.trim(),
+                username = username.trim(),
+                encryptedPassword = encrypted,
+                syncCalendar = syncCalendar,
+                syncContacts = syncContacts,
+            ),
+        )
+    }
+
+    suspend fun deleteSyncProfile(profileId: Long) {
+        syncProfileDao.deleteById(profileId)
     }
 
     private suspend fun resolveStoredHtml(stored: String?): String? {
@@ -593,6 +649,8 @@ class PureMailRepository @Inject constructor(
         cc: String,
         subject: String,
         body: String,
+        bodyHtml: String? = null,
+        composeAttachments: List<com.puremail.app.ui.composer.ComposeAttachmentDraft> = emptyList(),
     ) {
         val insertedId = messageDao.insert(
             MessageEntity(
@@ -605,11 +663,34 @@ class PureMailRepository @Inject constructor(
                 subject = subject.ifBlank { "(无主题)" },
                 preview = body.replace("\n", " ").take(80).ifBlank { "(无正文)" },
                 bodyText = body.ifBlank { "(无正文)" },
+                bodyHtml = bodyHtml,
+                hasAttachments = composeAttachments.isNotEmpty(),
                 timestampMillis = System.currentTimeMillis(),
                 isRead = true,
                 deliveryType = DeliveryType.TO.name,
             ),
         )
+        if (composeAttachments.isNotEmpty()) {
+            attachmentDao.insertAll(
+                composeAttachments.map { draft ->
+                    AttachmentEntity(
+                        messageId = insertedId,
+                        accountId = fromAccountId,
+                        fileName = draft.fileName,
+                        mimeType = draft.mimeType,
+                        sizeBytes = draft.sizeBytes,
+                        senderName = fromEmailAddress,
+                        receivedAtMillis = System.currentTimeMillis(),
+                        category = com.puremail.core.mailengine.MimeMessageExtractor.classifyAttachment(
+                            draft.fileName,
+                            draft.mimeType,
+                        ).name,
+                        downloadState = DownloadState.LOCAL.name,
+                        localUri = draft.localPath,
+                    )
+                },
+            )
+        }
         operationDao.enqueue(
             OperationEntity(
                 accountId = fromAccountId,
@@ -713,6 +794,10 @@ class PureMailRepository @Inject constructor(
                     .getOrDefault(PureMailThemeMode.SYSTEM),
                 appLanguage = runCatching { AppLanguage.valueOf(stored.appLanguageName) }
                     .getOrDefault(AppLanguage.SYSTEM),
+                aiMasterEnabled = stored.aiMasterEnabled,
+                signatureEnabled = stored.signatureEnabled,
+                signatures = SignatureTemplates.decodeList(stored.signaturesJson),
+                defaultSignatureId = stored.defaultSignatureId,
             )
             val next = transform(currentModel)
             val mergedProviderConfigs = next.aiProviderConfigs.toMutableMap().apply {
@@ -743,6 +828,10 @@ class PureMailRepository @Inject constructor(
                 aiProviderConfigsRaw = encodeProviderConfigs(mergedProviderConfigs),
                 themeModeName = next.themeMode.name,
                 appLanguageName = next.appLanguage.name,
+                aiMasterEnabled = next.aiMasterEnabled,
+                signatureEnabled = next.signatureEnabled,
+                signaturesJson = SignatureTemplates.encodeList(next.signatures),
+                defaultSignatureId = next.defaultSignatureId,
             )
         }
     }

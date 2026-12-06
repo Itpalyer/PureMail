@@ -149,4 +149,46 @@ class MailEngineUnitTest {
         assertTrue(translatedHtml.contains("新时代"))
         assertTrue(translatedHtml.contains("认识阿耳忒弥斯二号乘组。"))
     }
+
+    @Test
+    fun `ExchangeAndDavSyncEngine parses ICS calendar events and vCard contacts cleanly`() {
+        assertEquals(
+            "https://mail.corp.com/EWS/Exchange.asmx",
+            ExchangeAndDavSyncEngine.normalizeEwsEndpoint("https://mail.corp.com/"),
+        )
+
+        val icsSample = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:evt-2026-001
+            DTSTART:20261208T093000Z
+            DTEND:20261208T103000Z
+            SUMMARY:项目评审会
+            LOCATION:3号会议室
+            DESCRIPTION:讨论 PureMail 2.0 进度
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+        val parsedEvents = ExchangeAndDavSyncEngine.parseIcsEvents(icsSample, "公司CalDAV")
+        assertEquals(1, parsedEvents.size)
+        assertEquals("项目评审会", parsedEvents.first().title)
+        assertEquals("3号会议室", parsedEvents.first().location)
+        assertEquals("evt-2026-001", parsedEvents.first().remoteUid)
+
+        val vcardSample = """
+            BEGIN:VCARD
+            VERSION:3.0
+            FN:李四
+            EMAIL;TYPE=WORK:lisi@corp.com
+            ORG:研发中心
+            NOTE:后端负责人
+            END:VCARD
+        """.trimIndent()
+        val parsedContacts = ExchangeAndDavSyncEngine.parseVCards(vcardSample)
+        assertEquals(1, parsedContacts.size)
+        assertEquals("李四", parsedContacts.first().name)
+        assertEquals("lisi@corp.com", parsedContacts.first().email)
+        assertTrue(parsedContacts.first().note.contains("研发中心"))
+    }
 }

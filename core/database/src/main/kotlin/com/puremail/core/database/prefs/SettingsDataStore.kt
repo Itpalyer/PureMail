@@ -42,6 +42,10 @@ data class StoredMailPreferences(
     val aiProviderConfigsRaw: String = "",
     val themeModeName: String = "SYSTEM",
     val appLanguageName: String = "SYSTEM",
+    val aiMasterEnabled: Boolean = true,
+    val signatureEnabled: Boolean = true,
+    val signaturesJson: String = "",
+    val defaultSignatureId: String = "",
 )
 
 /**
@@ -76,6 +80,10 @@ class SettingsDataStore @Inject constructor(
         val AI_PROVIDER_CONFIGS_RAW = stringPreferencesKey("ai_provider_configs_raw")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val AI_MASTER_ENABLED = booleanPreferencesKey("ai_master_enabled")
+        val SIGNATURE_ENABLED = booleanPreferencesKey("signature_enabled")
+        val SIGNATURES_JSON = stringPreferencesKey("signatures_json")
+        val DEFAULT_SIGNATURE_ID = stringPreferencesKey("default_signature_id")
     }
 
     val preferences: Flow<StoredMailPreferences> = context.pureMailDataStore.data.map { prefs ->
@@ -106,6 +114,10 @@ class SettingsDataStore @Inject constructor(
             aiProviderConfigsRaw = prefs[Keys.AI_PROVIDER_CONFIGS_RAW] ?: "",
             themeModeName = prefs[Keys.THEME_MODE] ?: "SYSTEM",
             appLanguageName = prefs[Keys.APP_LANGUAGE] ?: "SYSTEM",
+            aiMasterEnabled = prefs[Keys.AI_MASTER_ENABLED] ?: true,
+            signatureEnabled = prefs[Keys.SIGNATURE_ENABLED] ?: true,
+            signaturesJson = prefs[Keys.SIGNATURES_JSON] ?: "",
+            defaultSignatureId = prefs[Keys.DEFAULT_SIGNATURE_ID] ?: "",
         )
     }
 
@@ -138,6 +150,10 @@ class SettingsDataStore @Inject constructor(
                 aiProviderConfigsRaw = prefs[Keys.AI_PROVIDER_CONFIGS_RAW] ?: "",
                 themeModeName = prefs[Keys.THEME_MODE] ?: "SYSTEM",
                 appLanguageName = prefs[Keys.APP_LANGUAGE] ?: "SYSTEM",
+                aiMasterEnabled = prefs[Keys.AI_MASTER_ENABLED] ?: true,
+                signatureEnabled = prefs[Keys.SIGNATURE_ENABLED] ?: true,
+                signaturesJson = prefs[Keys.SIGNATURES_JSON] ?: "",
+                defaultSignatureId = prefs[Keys.DEFAULT_SIGNATURE_ID] ?: "",
             )
             val updated = transform(current)
             prefs[Keys.PREVIEW_LINES] = updated.previewLines
@@ -164,6 +180,10 @@ class SettingsDataStore @Inject constructor(
             prefs[Keys.AI_PROVIDER_CONFIGS_RAW] = updated.aiProviderConfigsRaw
             prefs[Keys.THEME_MODE] = updated.themeModeName
             prefs[Keys.APP_LANGUAGE] = updated.appLanguageName
+            prefs[Keys.AI_MASTER_ENABLED] = updated.aiMasterEnabled
+            prefs[Keys.SIGNATURE_ENABLED] = updated.signatureEnabled
+            prefs[Keys.SIGNATURES_JSON] = updated.signaturesJson
+            prefs[Keys.DEFAULT_SIGNATURE_ID] = updated.defaultSignatureId
         }
     }
 }

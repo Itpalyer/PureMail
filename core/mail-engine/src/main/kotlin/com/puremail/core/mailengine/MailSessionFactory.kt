@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object MailSessionFactory {
 
-    private const val TIMEOUT_MS = "20000"
+    private const val TIMEOUT_MS = "12000"
     private val mailcapInitialized = AtomicBoolean(false)
 
     val imapIdClientInfo: Map<String, String> = mapOf(

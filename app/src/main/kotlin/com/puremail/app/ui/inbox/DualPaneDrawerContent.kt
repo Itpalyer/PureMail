@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Folder
@@ -54,10 +55,13 @@ import androidx.compose.ui.unit.sp
 import com.puremail.core.designsystem.component.PureMailCard
 import com.puremail.core.designsystem.component.PureMailCardDivider
 import com.puremail.core.designsystem.component.PureMailGroupedCard
+import com.puremail.core.designsystem.theme.LocalAppLanguage
 import com.puremail.core.designsystem.theme.LocalIsEnglish
 import com.puremail.core.designsystem.theme.PureMailColors
 import com.puremail.core.designsystem.theme.PureMailShapes
+import com.puremail.core.designsystem.theme.ResolvedLanguage
 import com.puremail.core.designsystem.theme.tr
+import com.puremail.core.designsystem.theme.trSync
 import com.puremail.core.model.FolderType
 import com.puremail.core.model.MailAccount
 import com.puremail.core.model.MailFolder
@@ -79,6 +83,7 @@ fun DualPaneDrawerContent(
     onSelectFolder: (MailFolder) -> Unit,
     onAddAccountClick: () -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenCalendar: () -> Unit = {},
     onOpenAttachments: () -> Unit,
     onOpenSettings: () -> Unit,
     onEditFoldersClick: () -> Unit,
@@ -158,25 +163,32 @@ fun DualPaneDrawerContent(
                     }
                 }
 
-                // 底部 3 个固定快捷入口：联系人、附件中心、设置
+                // 底部 4 个固定快捷入口：联系人、日历、附件中心、设置
                 IconButton(onClick = onOpenContacts) {
                     Icon(
                         imageVector = Icons.Outlined.Group,
-                        contentDescription = "联系人",
+                        contentDescription = tr("联系人", "Contacts"),
+                        tint = PureMailColors.TextPrimary,
+                    )
+                }
+                IconButton(onClick = onOpenCalendar) {
+                    Icon(
+                        imageVector = Icons.Outlined.CalendarMonth,
+                        contentDescription = tr("日历", "Calendar"),
                         tint = PureMailColors.TextPrimary,
                     )
                 }
                 IconButton(onClick = onOpenAttachments) {
                     Icon(
                         imageVector = Icons.Outlined.AttachFile,
-                        contentDescription = "附件中心",
+                        contentDescription = tr("附件中心", "Attachments"),
                         tint = PureMailColors.TextPrimary,
                     )
                 }
                 IconButton(onClick = onOpenSettings) {
                     Icon(
                         imageVector = Icons.Outlined.Settings,
-                        contentDescription = "设置",
+                        contentDescription = tr("设置", "Settings"),
                         tint = PureMailColors.TextPrimary,
                     )
                 }
@@ -217,7 +229,7 @@ fun DualPaneDrawerContent(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // 当前邮箱范围标题卡片
-                val isEnglish = LocalIsEnglish.current
+                val lang = LocalAppLanguage.current
                 val currentAccount = accounts.firstOrNull { it.id == selectedAccountId }
                 val headerTitle = currentAccount?.accountName ?: tr("全部邮箱", "All Mailboxes")
                 val headerSub = currentAccount?.emailAddress
@@ -254,7 +266,7 @@ fun DualPaneDrawerContent(
                     quickFolders.forEachIndexed { index, folder ->
                         DrawerFolderRow(
                             icon = iconForFolder(folder.type),
-                            title = localizedFolderName(folder, isEnglish),
+                            title = localizedFolderName(folder, lang),
                             badgeTag = null,
                             selected = folder.id == selectedFolderId,
                             onClick = { onSelectFolder(folder) },
@@ -273,7 +285,7 @@ fun DualPaneDrawerContent(
                     systemFolders.forEachIndexed { index, folder ->
                         DrawerFolderRow(
                             icon = iconForFolder(folder.type),
-                            title = localizedFolderName(folder, isEnglish),
+                            title = localizedFolderName(folder, lang),
                             badgeTag = null,
                             selected = folder.id == selectedFolderId,
                             onClick = { onSelectFolder(folder) },
@@ -339,6 +351,8 @@ private fun AccountRailAvatar(
         "139" -> Color(0xFF1677FF)
         "QQ" -> Color(0xFF0E7AE6)
         "GM" -> Color(0xFFEA4335)
+        "YH" -> Color(0xFF6001D2)
+        "YA" -> Color(0xFFFC3F1D)
         else -> PureMailColors.TextPrimary
     }
     val label = account.providerTag.ifBlank { account.displayName.take(2) }
@@ -432,19 +446,19 @@ private fun iconForFolder(type: FolderType): ImageVector = when (type) {
     FolderType.CUSTOM -> Icons.Outlined.Folder
 }
 
-private fun localizedFolderName(folder: MailFolder, isEnglish: Boolean): String {
-    if (!isEnglish) return folder.name
+private fun localizedFolderName(folder: MailFolder, lang: ResolvedLanguage): String {
+    if (lang == ResolvedLanguage.ZH) return folder.name
     return when (folder.type) {
-        FolderType.INBOX -> "Inbox"
-        FolderType.VIP -> "VIP Inbox"
-        FolderType.STARRED -> "Starred"
-        FolderType.UNREAD -> "Unread"
-        FolderType.HAS_ATTACHMENT -> "Attachments"
-        FolderType.SENT -> "Sent"
-        FolderType.DRAFTS -> "Drafts"
-        FolderType.ARCHIVE -> "Archive"
-        FolderType.SPAM -> "Spam"
-        FolderType.TRASH -> "Trash"
+        FolderType.INBOX -> trSync(lang, "收件箱", "Inbox")
+        FolderType.VIP -> trSync(lang, "VIP 收件箱", "VIP Inbox")
+        FolderType.STARRED -> trSync(lang, "星标邮件", "Starred")
+        FolderType.UNREAD -> trSync(lang, "未读邮件", "Unread")
+        FolderType.HAS_ATTACHMENT -> trSync(lang, "含附件邮件", "Attachments")
+        FolderType.SENT -> trSync(lang, "已发送", "Sent")
+        FolderType.DRAFTS -> trSync(lang, "草稿箱", "Drafts")
+        FolderType.ARCHIVE -> trSync(lang, "归档邮件", "Archive")
+        FolderType.SPAM -> trSync(lang, "垃圾邮件", "Spam")
+        FolderType.TRASH -> trSync(lang, "已删除邮件", "Trash")
         FolderType.CUSTOM -> folder.name
     }
 }

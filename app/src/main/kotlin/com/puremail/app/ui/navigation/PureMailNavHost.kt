@@ -6,18 +6,32 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -28,9 +42,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,6 +63,7 @@ import com.puremail.app.ui.accounts.AccountDetailScreen
 import com.puremail.app.ui.accounts.AddAccountScreen
 import com.puremail.app.ui.attachments.AttachmentFileOpener
 import com.puremail.app.ui.attachments.AttachmentsScreen
+import com.puremail.app.ui.calendar.CalendarScreen
 import com.puremail.app.ui.composer.ComposeScreen
 import com.puremail.app.ui.contacts.ContactsScreen
 import com.puremail.app.ui.detail.MessageDetailScreen
@@ -55,19 +73,25 @@ import com.puremail.app.ui.inbox.InboxScreen
 import com.puremail.app.ui.inbox.ThreadGroupScreen
 import com.puremail.app.ui.settings.AboutScreen
 import com.puremail.app.ui.settings.SettingsScreen
+import com.puremail.app.ui.settings.SignatureSettingsScreen
 import com.puremail.app.ui.state.PureMailViewModel
 import com.puremail.core.designsystem.component.SwipeBackContainer
+import com.puremail.core.designsystem.theme.LocalAppLanguage
 import com.puremail.core.designsystem.theme.LocalIsEnglish
 import com.puremail.core.designsystem.theme.PureMailColors
 import com.puremail.core.designsystem.theme.PureMailTheme
+import com.puremail.core.designsystem.theme.ResolvedLanguage
+import com.puremail.core.designsystem.theme.tr
 import com.puremail.core.model.FolderType
 import kotlinx.coroutines.launch
 
 private object PureMailRoutes {
     const val INBOX = "inbox"
     const val CONTACTS = "contacts"
+    const val CALENDAR = "calendar"
     const val ATTACHMENTS = "attachments"
     const val SETTINGS = "settings"
+    const val SIGNATURES = "signatures"
     const val ABOUT = "about"
     const val ADD_ACCOUNT = "add_account"
     const val ACCOUNT_DETAIL = "account_detail/{accountId}"
@@ -103,9 +127,13 @@ fun PureMailAppRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val isAtInbox = backStackEntry?.destination?.route == PureMailRoutes.INBOX
 
-    val isEnglish = uiState.settings.appLanguage.resolveIsEnglish()
+    val resolvedLang = uiState.settings.appLanguage.resolve()
+    val isEnglish = resolvedLang != ResolvedLanguage.ZH
 
-    CompositionLocalProvider(LocalIsEnglish provides isEnglish) {
+    CompositionLocalProvider(
+        LocalAppLanguage provides resolvedLang,
+        LocalIsEnglish provides isEnglish,
+    ) {
         PureMailTheme(themeMode = uiState.settings.themeMode) {
             val isDarkTheme = PureMailColors.IsDark
             SideEffect {
@@ -172,8 +200,14 @@ private fun PureMailAppContent(
         }
     }
 
+    // 0. 冷启动首帧尚未从 Room/DataStore 真正加载完成时，展示主题启动过渡页，彻底杜绝闪现「添加账号」引导页
+    if (!uiState.isLoaded || !isInitialized) {
+        PureMailStartupSplash()
+        return
+    }
+
     // 首次启动无任何已绑定账号时，直接进入图一风格「添加账号」引导页（含 Thunderbird 扫码）
-    if (isInitialized && uiState.accounts.isEmpty()) {
+    if (uiState.accounts.isEmpty()) {
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         ) { innerPadding ->
@@ -239,6 +273,10 @@ private fun PureMailAppContent(
                 onOpenContacts = {
                     scope.launch { drawerState.close() }
                     navController.navigate(PureMailRoutes.CONTACTS)
+                },
+                onOpenCalendar = {
+                    scope.launch { drawerState.close() }
+                    navController.navigate(PureMailRoutes.CALENDAR)
                 },
                 onOpenAttachments = {
                     scope.launch { drawerState.close() }
@@ -373,6 +411,7 @@ private fun PureMailAppContent(
                         SwipeBackContainer(onBack = { navController.popBackStack() }) {
                             ContactsScreen(
                                 contacts = uiState.contacts,
+                                syncProfiles = uiState.syncProfiles,
                                 onClose = { navController.popBackStack() },
                                 onToggleVip = { contactId ->
                                     viewModel.toggleContactVip(contactId)
@@ -389,6 +428,51 @@ private fun PureMailAppContent(
                                     viewModel.deleteContact(contactId)
                                     showTip("已删除联系人")
                                 },
+                                onAddSyncProfile = { name, protocol, url, user, pwd, syncCal, syncContacts ->
+                                    viewModel.addAndSyncExternalProfile(name, protocol, url, user, pwd, syncCal, syncContacts, ::showTip)
+                                },
+                                onSyncProfileNow = { profileId ->
+                                    viewModel.syncExternalProfile(profileId, ::showTip)
+                                },
+                                onDeleteSyncProfile = viewModel::deleteSyncProfile,
+                            )
+                        }
+                    }
+
+                    composable(PureMailRoutes.CALENDAR) {
+                        SwipeBackContainer(onBack = { navController.popBackStack() }) {
+                            CalendarScreen(
+                                events = uiState.calendarEvents,
+                                syncProfiles = uiState.syncProfiles,
+                                hasCalendarPermission = viewModel.hasCalendarPermissions(),
+                                onClose = { navController.popBackStack() },
+                                onSaveEvent = { ev, syncPhone ->
+                                    viewModel.saveCalendarEvent(ev, syncPhone, ::showTip)
+                                },
+                                onToggleTaskCompleted = viewModel::toggleCalendarTaskCompleted,
+                                onDeleteEvent = { id ->
+                                    viewModel.deleteCalendarEvent(id)
+                                    showTip("已删除日程")
+                                },
+                                onExportEventToPhone = { ev ->
+                                    viewModel.exportEventToPhone(ev, ::showTip)
+                                },
+                                onImportFromPhoneCalendar = {
+                                    viewModel.importFromPhoneCalendar(::showTip)
+                                },
+                                onExportToPhoneCalendar = {
+                                    viewModel.exportToPhoneCalendar(::showTip)
+                                },
+                                onSyncPhoneCalendarBidirectional = {
+                                    viewModel.syncPhoneCalendar(::showTip)
+                                },
+                                onAddSyncProfile = { name, protocol, url, user, pwd, syncCal, syncContacts ->
+                                    viewModel.addAndSyncExternalProfile(name, protocol, url, user, pwd, syncCal, syncContacts, ::showTip)
+                                },
+                                onSyncProfileNow = { profileId ->
+                                    viewModel.syncExternalProfile(profileId, ::showTip)
+                                },
+                                onDeleteSyncProfile = viewModel::deleteSyncProfile,
                             )
                         }
                     }
@@ -467,7 +551,9 @@ private fun PureMailAppContent(
                                 onToggleThreadingRule = viewModel::toggleThreadingRule,
                                 onSelectThemeMode = viewModel::setThemeMode,
                                 onSelectAppLanguage = viewModel::setAppLanguage,
+                                onOpenSignatures = { navController.navigate(PureMailRoutes.SIGNATURES) },
                                 onShowAvatarChange = viewModel::setShowAvatarInList,
+                                onAiMasterChange = viewModel::setAiMasterEnabled,
                                 onAiSummaryChange = viewModel::setAiSummaryEnabled,
                                 onAiTranslateChange = viewModel::setAiTranslateEnabled,
                                 onCycleAiTranslateLanguage = viewModel::cycleAiTranslateTargetLanguage,
@@ -476,6 +562,32 @@ private fun PureMailAppContent(
                                 onCheckUpdate = viewModel::checkGithubUpdate,
                                 onOpenAbout = { navController.navigate(PureMailRoutes.ABOUT) },
                                 onPlaceholderToast = ::showTip,
+                            )
+                        }
+                    }
+
+                    composable(PureMailRoutes.SIGNATURES) {
+                        SwipeBackContainer(onBack = { navController.popBackStack() }) {
+                            SignatureSettingsScreen(
+                                signatureEnabled = uiState.settings.signatureEnabled,
+                                signatures = uiState.settings.signatures,
+                                defaultSignatureId = uiState.settings.defaultSignatureId,
+                                accounts = uiState.accounts,
+                                onClose = { navController.popBackStack() },
+                                onToggleEnabled = viewModel::setSignatureEnabled,
+                                onSaveSignature = { sig, setDefault ->
+                                    viewModel.saveSignature(sig, setDefault)
+                                    showTip("已保存签名：${sig.name}")
+                                },
+                                onSetDefaultSignature = { sigId ->
+                                    viewModel.setDefaultSignature(sigId)
+                                    showTip("已设为默认签名")
+                                },
+                                onDeleteSignature = { sigId ->
+                                    viewModel.deleteSignature(sigId)
+                                    showTip("已删除签名")
+                                },
+                                onShowTip = ::showTip,
                             )
                         }
                     }
@@ -635,15 +747,22 @@ private fun PureMailAppContent(
 
                             MessageDetailScreen(
                                 message = fullMessage,
-                                detailExtra = detailExtra,
+                                detailExtra = detailExtra ?: fullMessage?.let {
+                                    MessageDetailExtra(
+                                        messageId = it.id,
+                                        toAddresses = emptyList(),
+                                        bodyParagraphs = emptyList(),
+                                        isBodyLoaded = false,
+                                    )
+                                },
                                 attachments = msgAttachments,
                                 downloadingAttachmentIds = downloadingAttachmentIds,
                                 isInTrash = isInTrash,
                                 isImageOriginTrusted = fullMessage?.let {
                                     uiState.settings.isImageOriginTrusted(it.senderEmail)
                                 } ?: false,
-                                aiSummaryEnabled = uiState.settings.aiSummaryEnabled,
-                                aiTranslateEnabled = uiState.settings.aiTranslateEnabled,
+                                aiSummaryEnabled = uiState.settings.effectiveAiSummaryEnabled,
+                                aiTranslateEnabled = uiState.settings.effectiveAiTranslateEnabled,
                                 aiTranslateTargetLanguage = uiState.settings.aiTranslateTargetLanguage,
                                 onRequestAiSummary = viewModel::summarizeMessageWithAi,
                                 onRequestAiTranslate = viewModel::translateMessageWithAi,
@@ -710,17 +829,31 @@ private fun PureMailAppContent(
                         SwipeBackContainer(onBack = { navController.popBackStack() }) {
                             ComposeScreen(
                                 accounts = uiState.accounts,
+                                contacts = uiState.contacts,
+                                signatures = uiState.settings.signatures,
+                                defaultSignatureId = uiState.settings.defaultSignatureId,
+                                signatureEnabled = uiState.settings.signatureEnabled,
                                 defaultAccountId = uiState.selectedAccountId,
                                 bccSelfOnSend = uiState.settings.bccSelfOnSend,
-                                aiSmartNamingEnabled = uiState.settings.aiSmartNamingEnabled,
+                                aiSmartNamingEnabled = uiState.settings.effectiveAiSmartNamingEnabled,
                                 onSuggestSubject = viewModel::suggestSubjectWithAi,
                                 onShowTip = ::showTip,
                                 initialTo = toArg,
                                 initialSubject = subjectArg,
                                 onSaveDraft = viewModel::saveDraft,
                                 onClose = { navController.popBackStack() },
-                                onSend = { fromId, fromEmail, to, cc, subject, body, draftId ->
-                                    viewModel.sendMessage(fromId, fromEmail, to, cc, subject, body, draftId)
+                                onSend = { fromId, fromEmail, to, cc, subject, bodyText, bodyHtml, attachments, draftId ->
+                                    viewModel.sendMessage(
+                                        fromAccountId = fromId,
+                                        fromEmailAddress = fromEmail,
+                                        to = to,
+                                        cc = cc,
+                                        subject = subject,
+                                        body = bodyText,
+                                        bodyHtml = bodyHtml,
+                                        attachments = attachments,
+                                        draftId = draftId,
+                                    )
                                     navController.popBackStack()
                                     showTip("邮件已加入发送队列并保存至「已发送」")
                                 },
@@ -746,5 +879,46 @@ private fun PureMailAppContent(
             onReset = viewModel::resetFilters,
             onDismiss = { showFilterSheet = false },
         )
+    }
+}
+
+@Composable
+private fun PureMailStartupSplash() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PureMailColors.CanvasBg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Surface(
+                modifier = Modifier.size(64.dp),
+                shape = CircleShape,
+                color = PureMailColors.PrimaryBlueSoft,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.MailOutline,
+                        contentDescription = "PureMail",
+                        tint = PureMailColors.PrimaryBlue,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+            }
+            Text(
+                text = "PureMail",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = PureMailColors.TextPrimary,
+            )
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.2.dp,
+                color = PureMailColors.PrimaryBlue,
+            )
+        }
     }
 }

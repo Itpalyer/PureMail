@@ -102,6 +102,7 @@ data class MessageEntity(
     val bodyHtml: String? = null,
     val aiSummary: String? = null,
     val hasBlockedRemoteImages: Boolean = false,
+    val bodyLoaded: Boolean = true,
     val timestampMillis: Long,
     val isRead: Boolean = false,
     val isStarred: Boolean = false,
@@ -172,4 +173,51 @@ data class OperationEntity(
     val retryCount: Int = 0,
     val lastError: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
+/**
+ * 8. 日历日程与任务表（支持本地创建、手机系统日历双向同步、Exchange EWS 与 CalDAV 同步）。
+ */
+@Entity(
+    tableName = "calendar_events",
+    indices = [
+        Index(value = ["startMillis"]),
+        Index(value = ["systemEventId"]),
+        Index(value = ["remoteUid"]),
+    ],
+)
+data class CalendarEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val description: String = "",
+    val location: String = "",
+    val startMillis: Long,
+    val endMillis: Long,
+    val isAllDay: Boolean = false,
+    val isTask: Boolean = false,
+    val isCompleted: Boolean = false,
+    val reminderMinutes: Int = 15,
+    val colorHex: String = "#1677FF",
+    val sourceType: String = "LOCAL", // LOCAL / PHONE / EXCHANGE / CALDAV
+    val remoteUid: String? = null,
+    val systemEventId: Long? = null,
+    val calendarAccountName: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+)
+
+/**
+ * 9. Exchange EWS / CalDAV / CardDAV 外部日历与联系人同步配置表。
+ */
+@Entity(tableName = "sync_profiles")
+data class SyncProfileEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val protocol: String, // EXCHANGE_EWS / CALDAV / CARDDAV
+    val serverUrl: String,
+    val username: String,
+    val encryptedPassword: String? = null,
+    val syncContacts: Boolean = true,
+    val syncCalendar: Boolean = true,
+    val lastSyncedMillis: Long = 0L,
+    val lastError: String? = null,
 )

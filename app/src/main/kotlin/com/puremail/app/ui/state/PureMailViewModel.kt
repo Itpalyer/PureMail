@@ -5,15 +5,21 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.puremail.app.data.ai.AiApiConfig
 import com.puremail.app.data.ai.AiMailService
+import com.puremail.app.data.calendar.PhoneCalendarSyncManager
 import com.puremail.app.data.mock.MailContact
 import com.puremail.app.data.mock.MailSettings
 import com.puremail.app.data.mock.MessageDetailExtra
 import com.puremail.app.data.mock.MessageThreadingMode
 import com.puremail.app.data.mock.MockMailRepository
 import com.puremail.app.data.repository.PureMailRepository
+import com.puremail.app.data.signature.MailSignature
+import com.puremail.app.ui.composer.ComposeAttachmentDraft
 import com.puremail.core.database.entity.AccountEntity
+import com.puremail.core.database.entity.CalendarEventEntity
+import com.puremail.core.database.entity.SyncProfileEntity
 import com.puremail.core.designsystem.theme.PureMailThemeMode
 import com.puremail.core.mailengine.AngusMailEngine
+import com.puremail.core.mailengine.ExchangeAndDavSyncEngine
 import com.puremail.core.mailengine.MailNotificationHelper
 import com.puremail.core.model.AttachmentCategory
 import com.puremail.core.model.DeliveryType
@@ -69,6 +75,9 @@ data class PureMailUiState(
     val visibleAttachments: List<MailAttachment> = emptyList(),
     val pendingOperationCount: Int = 0,
     val settings: MailSettings = MailSettings(),
+    val calendarEvents: List<CalendarEventEntity> = emptyList(),
+    val syncProfiles: List<SyncProfileEntity> = emptyList(),
+    val isLoaded: Boolean = false,
 ) {
     val currentAccountTitle: String
         get() = accounts.firstOrNull { it.id == selectedAccountId }?.accountName ?: "全部邮箱"
@@ -125,6 +134,8 @@ class PureMailViewModel @Inject constructor(
     val aiMailService: AiMailService,
     private val githubUpdateChecker: com.puremail.app.data.update.GithubUpdateChecker,
     private val mailEngine: AngusMailEngine,
+    private val phoneCalendarSyncManager: PhoneCalendarSyncManager,
+    private val exchangeAndDavSyncEngine: ExchangeAndDavSyncEngine,
 ) : ViewModel() {
 
     private val selectionParams = MutableStateFlow(SelectionParams())
@@ -145,52 +156,49 @@ class PureMailViewModel @Inject constructor(
     }
 
     val uiState: StateFlow<PureMailUiState> = combine(
-        repository.accounts,
-        repository.folders,
-        repository.messages,
-        repository.attachments,
-        repository.contacts,
-        repository.settings,
-        repository.pendingOperationCount,
+        combine(
+            repository.accounts,
+            repository.folders,
+            repository.messages,
+            repository.attachments,
+            repository.contacts,
+        ) { accounts, folders, messages, attachments, contacts ->
+            CoreMailBundle(accounts, folders, messages, attachments, contacts)
+        },
+        combine(
+            repository.settings,
+            repository.pendingOperationCount,
+            repository.calendarEvents,
+            repository.syncProfiles,
+            _isInitialized,
+        ) { settings, pendingOps, calendarEvents, syncProfiles, seeded ->
+            AuxStateBundle(settings, pendingOps, calendarEvents, syncProfiles, seeded)
+        },
         selectionParams,
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val accounts = values[0] as List<MailAccount>
-        @Suppress("UNCHECKED_CAST")
-        val folders = values[1] as List<MailFolder>
-        @Suppress("UNCHECKED_CAST")
-        val messages = values[2] as List<MailMessage>
-        @Suppress("UNCHECKED_CAST")
-        val attachments = values[3] as List<MailAttachment>
-        @Suppress("UNCHECKED_CAST")
-        val contacts = values[4] as List<MailContact>
-        val settings = values[5] as MailSettings
-        val pendingOps = values[6] as Int
-        val params = values[7] as SelectionParams
-
+    ) { core, aux, params ->
         val (filteredMessages, threadGroups) = applyMessageThreading(
             messages = applyMessageFilters(
-                messages = messages,
+                messages = core.messages,
                 selectedAccountId = params.selectedAccountId,
                 selectedFolderId = params.selectedFolderId,
                 folderType = params.selectedFolderType,
                 filter = params.filter,
                 query = params.searchQuery,
             ),
-            enabledRules = settings.enabledThreadingRules,
+            enabledRules = aux.settings.enabledThreadingRules,
         )
 
         val filteredAttachments = applyAttachmentFilters(
-            attachments = attachments,
+            attachments = core.attachments,
             category = params.attachmentCategory,
             query = params.attachmentSearchQuery,
             sortOrder = params.attachmentSortOrder,
         )
 
         PureMailUiState(
-            accounts = accounts,
+            accounts = core.accounts,
             selectedAccountId = params.selectedAccountId,
-            folders = folders,
+            folders = core.folders,
             selectedFolderId = params.selectedFolderId,
             selectedFolderType = params.selectedFolderType,
             filter = params.filter,
@@ -198,26 +206,51 @@ class PureMailViewModel @Inject constructor(
             isSearchActive = params.isSearchActive,
             visibleMessages = filteredMessages,
             threadGroupsByRepresentativeId = threadGroups,
-            allMessages = messages,
-            contacts = contacts,
+            allMessages = core.messages,
+            contacts = core.contacts,
             selectedAttachmentCategory = params.attachmentCategory,
             attachmentSearchQuery = params.attachmentSearchQuery,
             attachmentSortOrder = params.attachmentSortOrder,
             visibleAttachments = filteredAttachments,
-            pendingOperationCount = pendingOps,
-            settings = settings,
+            pendingOperationCount = aux.pendingOps,
+            settings = aux.settings,
+            calendarEvents = aux.calendarEvents,
+            syncProfiles = aux.syncProfiles,
+            isLoaded = aux.seeded,
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
+        started = SharingStarted.Eagerly,
         initialValue = PureMailUiState(),
+    )
+
+    private data class CoreMailBundle(
+        val accounts: List<MailAccount>,
+        val folders: List<MailFolder>,
+        val messages: List<MailMessage>,
+        val attachments: List<MailAttachment>,
+        val contacts: List<MailContact>,
+    )
+
+    private data class AuxStateBundle(
+        val settings: MailSettings,
+        val pendingOps: Int,
+        val calendarEvents: List<CalendarEventEntity>,
+        val syncProfiles: List<SyncProfileEntity>,
+        val seeded: Boolean,
     )
 
     suspend fun loadAccountEntity(accountId: Long): AccountEntity? =
         repository.getAccountEntity(accountId)
 
-    suspend fun loadMessageDetailExtra(message: MailMessage): MessageDetailExtra =
-        repository.getMessageDetailExtra(message)
+    suspend fun loadMessageDetailExtra(message: MailMessage): MessageDetailExtra {
+        val current = repository.getMessageDetailExtra(message)
+        if (!current.isBodyLoaded) {
+            mailEngine.ensureMessageBodyLoaded(message.id)
+            return repository.getMessageDetailExtra(message)
+        }
+        return current
+    }
 
     fun selectAccount(accountId: Long?) {
         selectionParams.update { current ->
@@ -442,6 +475,11 @@ class PureMailViewModel @Inject constructor(
             targetFolderType = params.selectedFolderType,
         )
         _isSyncing.value = false
+        // 第二阶段：后台静默预取最新正文及补充其余文件夹，不阻塞收件箱列表与刷新球
+        viewModelScope.launch {
+            mailEngine.prefetchRecentBodies(params.selectedAccountId, limit = 12)
+            mailEngine.syncSecondaryFoldersInBackground(params.selectedAccountId)
+        }
         if (summary.newMessages > 0 && currentSettings.newMailNotificationEnabled) {
             MailNotificationHelper.notifyNewMessages(appContext, summary.newMessages)
         }
@@ -532,10 +570,21 @@ class PureMailViewModel @Inject constructor(
         cc: String,
         subject: String,
         body: String,
+        bodyHtml: String? = null,
+        attachments: List<ComposeAttachmentDraft> = emptyList(),
         draftId: Long? = null,
     ) {
         viewModelScope.launch {
-            repository.sendMessage(fromAccountId, fromEmailAddress, to, cc, subject, body)
+            repository.sendMessage(
+                fromAccountId = fromAccountId,
+                fromEmailAddress = fromEmailAddress,
+                to = to,
+                cc = cc,
+                subject = subject,
+                body = body,
+                bodyHtml = bodyHtml,
+                composeAttachments = attachments,
+            )
             if (draftId != null) {
                 repository.deleteDraft(draftId)
             }
@@ -615,8 +664,154 @@ class PureMailViewModel @Inject constructor(
         viewModelScope.launch { repository.updateSettings { it.copy(loadFullBodyOnMobileData = enabled) } }
     }
 
+    fun setAiMasterEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.updateSettings { it.copy(aiMasterEnabled = enabled) } }
+    }
+
     fun setAiSmartNamingEnabled(enabled: Boolean) {
         viewModelScope.launch { repository.updateSettings { it.copy(aiSmartNamingEnabled = enabled) } }
+    }
+
+    fun setSignatureEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.updateSettings { it.copy(signatureEnabled = enabled) } }
+    }
+
+    fun saveSignature(signature: MailSignature, setAsDefault: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { current ->
+                val list = current.signatures.toMutableList()
+                val idx = list.indexOfFirst { it.id == signature.id }
+                if (idx >= 0) {
+                    list[idx] = signature
+                } else {
+                    list.add(signature)
+                }
+                val nextDefault = if (setAsDefault || current.defaultSignatureId.isBlank()) {
+                    signature.id
+                } else {
+                    current.defaultSignatureId
+                }
+                current.copy(signatures = list, defaultSignatureId = nextDefault)
+            }
+        }
+    }
+
+    fun setDefaultSignature(signatureId: String) {
+        viewModelScope.launch { repository.updateSettings { it.copy(defaultSignatureId = signatureId) } }
+    }
+
+    fun deleteSignature(signatureId: String) {
+        viewModelScope.launch {
+            repository.updateSettings { current ->
+                val next = current.signatures.filterNot { it.id == signatureId }
+                val nextDefault = if (current.defaultSignatureId == signatureId) {
+                    next.firstOrNull()?.id.orEmpty()
+                } else {
+                    current.defaultSignatureId
+                }
+                current.copy(signatures = next, defaultSignatureId = nextDefault)
+            }
+        }
+    }
+
+    fun hasCalendarPermissions(): Boolean = phoneCalendarSyncManager.hasCalendarPermissions()
+
+    fun saveCalendarEvent(event: CalendarEventEntity, syncToPhone: Boolean, onDone: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val savedId = repository.saveCalendarEvent(event)
+            if (syncToPhone && phoneCalendarSyncManager.hasCalendarPermissions()) {
+                val persisted = event.copy(id = savedId)
+                phoneCalendarSyncManager.exportSingleEventToPhone(persisted)
+                    .onSuccess { onDone("已保存日程并同步至手机日历") }
+                    .onFailure { err -> onDone("已保存本地日程，但同步手机失败：${err.message}") }
+            } else {
+                onDone("已保存日程")
+            }
+        }
+    }
+
+    fun toggleCalendarTaskCompleted(eventId: Long, completed: Boolean) {
+        viewModelScope.launch { repository.toggleCalendarTaskCompleted(eventId, completed) }
+    }
+
+    fun deleteCalendarEvent(eventId: Long) {
+        viewModelScope.launch { repository.deleteCalendarEvent(eventId) }
+    }
+
+    fun exportEventToPhone(event: CalendarEventEntity, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            phoneCalendarSyncManager.exportSingleEventToPhone(event)
+                .onSuccess { onDone("已同步到手机系统日历") }
+                .onFailure { err -> onDone(err.message ?: "同步到手机日历失败") }
+        }
+    }
+
+    fun importFromPhoneCalendar(onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            phoneCalendarSyncManager.importFromPhoneCalendar()
+                .onSuccess { count ->
+                    onDone("已从手机日历同步导入 $count 条新日程")
+                }
+                .onFailure { err ->
+                    onDone(err.message ?: "从手机日历同步失败")
+                }
+        }
+    }
+
+    fun exportToPhoneCalendar(onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            phoneCalendarSyncManager.exportToPhoneCalendar()
+                .onSuccess { count ->
+                    onDone(if (count > 0) "已将 $count 条本地日程同步到手机日历" else "本地日程已全部同步至手机日历")
+                }
+                .onFailure { err ->
+                    onDone(err.message ?: "同步到手机日历失败")
+                }
+        }
+    }
+
+    fun syncPhoneCalendar(onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            phoneCalendarSyncManager.syncBidirectional()
+                .onSuccess { stats ->
+                    onDone("双向同步完成：导入 ${stats.importedFromPhone} 条，推送 ${stats.exportedToPhone} 条")
+                }
+                .onFailure { err ->
+                    onDone(err.message ?: "手机日历同步失败")
+                }
+        }
+    }
+
+    fun addAndSyncExternalProfile(
+        name: String,
+        protocol: String,
+        serverUrl: String,
+        username: String,
+        password: String,
+        syncCalendar: Boolean,
+        syncContacts: Boolean,
+        onDone: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val id = repository.addSyncProfile(name, protocol, serverUrl, username, password, syncCalendar, syncContacts)
+            syncExternalProfile(id, onDone)
+        }
+    }
+
+    fun syncExternalProfile(profileId: Long, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            exchangeAndDavSyncEngine.syncProfile(profileId)
+                .onSuccess { res ->
+                    onDone("同步完成：日程 ${res.importedEvents} 条，联系人 ${res.importedContacts} 条")
+                }
+                .onFailure { err ->
+                    onDone("同步失败：${err.message}")
+                }
+        }
+    }
+
+    fun deleteSyncProfile(profileId: Long) {
+        viewModelScope.launch { repository.deleteSyncProfile(profileId) }
     }
 
     fun setAiSummaryEnabled(enabled: Boolean) {
@@ -633,6 +828,7 @@ class PureMailViewModel @Inject constructor(
                 val next = when (it.aiTranslateTargetLanguage) {
                     "简体中文" -> "English"
                     "English" -> "日本語"
+                    "日本語" -> "한국어"
                     else -> "简体中文"
                 }
                 it.copy(aiTranslateTargetLanguage = next)

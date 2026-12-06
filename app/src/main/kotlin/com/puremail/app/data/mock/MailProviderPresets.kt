@@ -94,6 +94,28 @@ object MailProviderPresets {
             authType = AuthType.OAUTH2,
             helperTip = "微软个人/企业邮箱需使用 OAuth2 现代身份验证。",
         ),
+        MailProviderPreset(
+            id = "yahoo",
+            displayName = "Yahoo Mail",
+            tag = "YH",
+            domainHints = listOf("yahoo.com", "yahoo.co.jp", "yahoo.co.uk", "yahoo.com.tw", "ymail.com"),
+            incomingHost = "imap.mail.yahoo.com",
+            incomingPort = 993,
+            outgoingHost = "smtp.mail.yahoo.com",
+            outgoingPort = 465,
+            helperTip = "请在 Yahoo 账号安全设置中开启「生成应用专用密码（App Password）」后填写。",
+        ),
+        MailProviderPreset(
+            id = "yandex",
+            displayName = "Yandex Mail",
+            tag = "YA",
+            domainHints = listOf("yandex.com", "yandex.ru", "ya.ru"),
+            incomingHost = "imap.yandex.com",
+            incomingPort = 993,
+            outgoingHost = "smtp.yandex.com",
+            outgoingPort = 465,
+            helperTip = "请在 Yandex Mail 设置中勾选启用 IMAP 协议，并使用 Yandex 应用密码登录。",
+        ),
     )
 
     fun detectByEmail(email: String): MailProviderPreset? {

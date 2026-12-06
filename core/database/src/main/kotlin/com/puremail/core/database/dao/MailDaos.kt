@@ -8,10 +8,12 @@ import androidx.room.Transaction
 import com.puremail.core.database.entity.AccountAliasEntity
 import com.puremail.core.database.entity.AccountEntity
 import com.puremail.core.database.entity.AttachmentEntity
+import com.puremail.core.database.entity.CalendarEventEntity
 import com.puremail.core.database.entity.ContactEntity
 import com.puremail.core.database.entity.FolderEntity
 import com.puremail.core.database.entity.MessageEntity
 import com.puremail.core.database.entity.OperationEntity
+import com.puremail.core.database.entity.SyncProfileEntity
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -35,6 +37,7 @@ data class MessageSummaryRow(
     val isCalendarInvite: Boolean,
     val deliveryType: String,
     val threadCount: Int,
+    val bodyLoaded: Boolean = true,
 )
 
 @Dao
@@ -121,7 +124,7 @@ interface MessageDao {
         """
         SELECT id, accountId, folderId, serverUid, senderName, senderEmail, subject, preview,
                timestampMillis, isRead, isStarred, hasAttachments, isVipSender, isCalendarInvite,
-               deliveryType, threadCount
+               deliveryType, threadCount, bodyLoaded
         FROM messages
         ORDER BY timestampMillis DESC
         """,
@@ -213,6 +216,37 @@ interface MessageDao {
 
     @Query("DELETE FROM messages WHERE accountId = :accountId")
     suspend fun deleteByAccount(accountId: Long)
+
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE bodyLoaded = 0 AND serverUid > 0 AND (:accountId IS NULL OR accountId = :accountId)
+        ORDER BY timestampMillis DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getUnloadedBodyMessages(accountId: Long?, limit: Int): List<MessageEntity>
+
+    @Query(
+        """
+        UPDATE messages
+        SET preview = :preview,
+            bodyText = :bodyText,
+            bodyHtml = :bodyHtml,
+            hasBlockedRemoteImages = :hasBlockedRemoteImages,
+            hasAttachments = :hasAttachments,
+            bodyLoaded = 1
+        WHERE id = :id
+        """,
+    )
+    suspend fun updateLoadedBody(
+        id: Long,
+        preview: String,
+        bodyText: String,
+        bodyHtml: String?,
+        hasBlockedRemoteImages: Boolean,
+        hasAttachments: Boolean,
+    )
 }
 
 @Dao
@@ -299,4 +333,61 @@ interface OperationDao {
 
     @Query("DELETE FROM operations WHERE id = :id")
     suspend fun remove(id: Long)
+}
+
+@Dao
+interface CalendarEventDao {
+    @Query("SELECT * FROM calendar_events ORDER BY startMillis ASC")
+    fun observeAll(): Flow<List<CalendarEventEntity>>
+
+    @Query("SELECT * FROM calendar_events ORDER BY startMillis ASC")
+    suspend fun getAll(): List<CalendarEventEntity>
+
+    @Query("SELECT * FROM calendar_events WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): CalendarEventEntity?
+
+    @Query("SELECT * FROM calendar_events WHERE systemEventId = :systemEventId LIMIT 1")
+    suspend fun findBySystemEventId(systemEventId: Long): CalendarEventEntity?
+
+    @Query("SELECT * FROM calendar_events WHERE remoteUid = :remoteUid AND sourceType = :sourceType LIMIT 1")
+    suspend fun findByRemoteUid(remoteUid: String, sourceType: String): CalendarEventEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(event: CalendarEventEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(events: List<CalendarEventEntity>)
+
+    @Query("UPDATE calendar_events SET isCompleted = :completed, updatedAtMillis = :updatedAt WHERE id = :id")
+    suspend fun updateCompleted(id: Long, completed: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE calendar_events SET systemEventId = :systemEventId, updatedAtMillis = :updatedAt WHERE id = :id")
+    suspend fun updateSystemEventId(id: Long, systemEventId: Long?, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM calendar_events WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM calendar_events WHERE sourceType = :sourceType")
+    suspend fun deleteBySource(sourceType: String)
+}
+
+@Dao
+interface SyncProfileDao {
+    @Query("SELECT * FROM sync_profiles ORDER BY id ASC")
+    fun observeAll(): Flow<List<SyncProfileEntity>>
+
+    @Query("SELECT * FROM sync_profiles ORDER BY id ASC")
+    suspend fun getAll(): List<SyncProfileEntity>
+
+    @Query("SELECT * FROM sync_profiles WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): SyncProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(profile: SyncProfileEntity): Long
+
+    @Query("UPDATE sync_profiles SET lastSyncedMillis = :lastSyncedMillis, lastError = :lastError WHERE id = :id")
+    suspend fun updateSyncStatus(id: Long, lastSyncedMillis: Long, lastError: String?)
+
+    @Query("DELETE FROM sync_profiles WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }

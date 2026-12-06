@@ -81,6 +81,7 @@ data class MailMessage(
     val isCalendarInvite: Boolean = false,
     val deliveryType: DeliveryType = DeliveryType.TO,
     val threadCount: Int = 1,
+    val bodyLoaded: Boolean = true,
 )
 
 /**

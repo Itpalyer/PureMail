@@ -2,8 +2,11 @@ package com.puremail.app.data.mock
 
 import com.puremail.app.data.ai.AiApiConfig
 import com.puremail.app.data.ai.AiProvider
+import com.puremail.app.data.signature.MailSignature
 import com.puremail.core.designsystem.theme.AppLanguage
 import com.puremail.core.designsystem.theme.PureMailThemeMode
+import com.puremail.core.designsystem.theme.ResolvedLanguage
+import com.puremail.core.designsystem.theme.trSync
 import com.puremail.core.model.AttachmentCategory
 import com.puremail.core.model.DeliveryType
 import com.puremail.core.model.DownloadState
@@ -45,10 +48,17 @@ enum class MessageThreadingMode(val displayName: String, val displayNameEn: Stri
     ;
 
     fun displayName(isEnglish: Boolean): String = if (isEnglish) displayNameEn else displayName
+
+    fun displayName(lang: ResolvedLanguage): String = when (this) {
+        OFF -> trSync(lang, "关闭聚合", "Off", "スレッド無効", "스레드 끄기")
+        BY_SENDER -> trSync(lang, "同一发送者邮箱聚合", "By Sender", "送信者ごとにまとめる", "보낸 사람별 묶기")
+        BY_SUBJECT -> trSync(lang, "同一主题聚合", "By Subject", "件名ごとにまとめる", "제목별 묶기")
+        BY_CONVERSATION -> trSync(lang, "往来邮件聚合", "By Conversation", "スレッド表示", "대화별 묶기")
+    }
 }
 
 /**
- * 用户偏好设置（移除离线 AI、多模态大模型、移动网络全文开关与发件密送自己，支持自定义聚合模式与多模型 API）。
+ * 用户偏好设置（包含 AI 总开关、HTML 多签名模板、外观主题、四语切换及过滤规则）。
  */
 data class MailSettings(
     val previewLines: Int = 1,
@@ -58,6 +68,7 @@ data class MailSettings(
     val enabledThreadingRules: Set<MessageThreadingMode> = setOf(MessageThreadingMode.BY_CONVERSATION),
     val bccSelfOnSend: Boolean = false,
     val loadFullBodyOnMobileData: Boolean = true,
+    val aiMasterEnabled: Boolean = true,
     val aiSmartNamingEnabled: Boolean = true,
     val aiSummaryEnabled: Boolean = true,
     val aiTranslateEnabled: Boolean = true,
@@ -72,13 +83,44 @@ data class MailSettings(
     val blockedSenders: Set<String> = emptySet(),
     val themeMode: PureMailThemeMode = PureMailThemeMode.SYSTEM,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val signatureEnabled: Boolean = true,
+    val signatures: List<MailSignature> = emptyList(),
+    val defaultSignatureId: String = "",
 ) {
+    val effectiveAiSummaryEnabled: Boolean
+        get() = aiMasterEnabled && aiSummaryEnabled
+
+    val effectiveAiTranslateEnabled: Boolean
+        get() = aiMasterEnabled && aiTranslateEnabled
+
+    val effectiveAiSmartNamingEnabled: Boolean
+        get() = aiMasterEnabled && aiSmartNamingEnabled
+
+    fun resolveSignatureForAccount(accountId: Long?): MailSignature? {
+        if (!signatureEnabled || signatures.isEmpty()) return null
+        if (accountId != null) {
+            signatures.firstOrNull { it.boundAccountId == accountId }?.let { return it }
+        }
+        return signatures.firstOrNull { it.id == defaultSignatureId }
+            ?: signatures.firstOrNull { it.boundAccountId == null }
+            ?: signatures.firstOrNull()
+    }
+
     fun threadingSummaryText(isEnglish: Boolean = false): String {
         val active = enabledThreadingRules.filter { it != MessageThreadingMode.OFF }
         return if (active.isEmpty()) {
             if (isEnglish) "Off" else "已关闭"
         } else {
             active.joinToString(" · ") { it.displayName(isEnglish) }
+        }
+    }
+
+    fun threadingSummaryText(lang: ResolvedLanguage): String {
+        val active = enabledThreadingRules.filter { it != MessageThreadingMode.OFF }
+        return if (active.isEmpty()) {
+            trSync(lang, "已关闭", "Off", "オフ", "꺼짐")
+        } else {
+            active.joinToString(" · ") { it.displayName(lang) }
         }
     }
 
@@ -111,6 +153,7 @@ data class MessageDetailExtra(
     val bodyHtml: String? = null,
     val hasBlockedRemoteImages: Boolean = true,
     val aiSummary: String? = null,
+    val isBodyLoaded: Boolean = true,
 )
 
 /**

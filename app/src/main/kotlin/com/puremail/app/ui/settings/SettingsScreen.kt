@@ -2,6 +2,7 @@ package com.puremail.app.ui.settings
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -64,6 +65,7 @@ import com.puremail.core.designsystem.component.PureMailCardDivider
 import com.puremail.core.designsystem.component.PureMailGroupedCard
 import com.puremail.core.designsystem.component.PureMailSheetHeader
 import com.puremail.core.designsystem.theme.AppLanguage
+import com.puremail.core.designsystem.theme.LocalAppLanguage
 import com.puremail.core.designsystem.theme.LocalIsEnglish
 import com.puremail.core.designsystem.theme.PureMailColors
 import com.puremail.core.designsystem.theme.PureMailShapes
@@ -92,7 +94,9 @@ fun SettingsScreen(
     onToggleThreadingRule: (MessageThreadingMode) -> Unit = {},
     onSelectThemeMode: (PureMailThemeMode) -> Unit = {},
     onSelectAppLanguage: (AppLanguage) -> Unit = {},
+    onOpenSignatures: () -> Unit = {},
     onShowAvatarChange: (Boolean) -> Unit,
+    onAiMasterChange: (Boolean) -> Unit = {},
     onAiSummaryChange: (Boolean) -> Unit,
     onAiTranslateChange: (Boolean) -> Unit,
     onCycleAiTranslateLanguage: () -> Unit,
@@ -106,6 +110,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isEnglish = LocalIsEnglish.current
+    val appLang = LocalAppLanguage.current
     var showAiApiSheet by remember { mutableStateOf(false) }
     var showNotifyDialog by remember { mutableStateOf(false) }
     var showFilterRulesDialog by remember { mutableStateOf(false) }
@@ -222,14 +227,26 @@ fun SettingsScreen(
                 PureMailGroupedCard {
                     SettingsNavRow(
                         title = tr("外观主题", "Appearance Theme"),
-                        subtitle = uiState.settings.themeMode.displayName(isEnglish),
+                        subtitle = uiState.settings.themeMode.displayName(appLang),
                         onClick = { showThemeDialog = true },
                     )
                     PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsNavRow(
                         title = tr("应用语言", "Language"),
-                        subtitle = uiState.settings.appLanguage.displayName(isEnglish),
+                        subtitle = uiState.settings.appLanguage.displayName(appLang),
                         onClick = { showLanguageDialog = true },
+                    )
+                    PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    SettingsNavRow(
+                        title = tr("邮件签名", "Email Signatures"),
+                        subtitle = if (!uiState.settings.signatureEnabled) {
+                            tr("已关闭", "Off")
+                        } else if (uiState.settings.signatures.isEmpty()) {
+                            "6 套精美 HTML 模板 / 支持上传"
+                        } else {
+                            "${uiState.settings.signatures.size} 个签名"
+                        },
+                        onClick = onOpenSignatures,
                     )
                     PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsNavRow(
@@ -274,13 +291,13 @@ fun SettingsScreen(
                     PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     SettingsNavRow(
                         title = tr("邮件聚合模式", "Message Threading"),
-                        subtitle = uiState.settings.threadingSummaryText(isEnglish),
+                        subtitle = uiState.settings.threadingSummaryText(appLang),
                         onClick = { showThreadingDialog = true },
                     )
                 }
             }
 
-            // 3. 智能邮件服务（纯在线 API：AI 总结、AI 翻译、智能命名、API 接入）
+            // 3. 智能邮件服务（总开关控制 + 在线 API：AI 总结、AI 翻译、智能命名、API 接入）
             item {
                 val apiConfig = uiState.settings.aiApiConfig
                 val apiStatusText = if (apiConfig.isConfigured) {
@@ -292,37 +309,48 @@ fun SettingsScreen(
                 SettingsSectionLabel(tr("智能邮件服务", "AI Mail Assistant"))
                 PureMailGroupedCard {
                     SettingsSwitchRow(
-                        title = tr("AI 总结显示", "AI Email Summary"),
-                        subtitle = tr("阅读邮件时通过在线 AI API 自动提炼核心要点与待办事项。", "Summarize key points and action items using online AI APIs."),
-                        checked = uiState.settings.aiSummaryEnabled,
-                        onCheckedChange = onAiSummaryChange,
+                        title = tr("启用 AI 智能服务", "Enable AI Features"),
+                        subtitle = tr("开启后可使用 AI 总结、翻译与智能命名；关闭将隐藏全部 AI 入口", "Master switch for AI summary, translation, and subject naming."),
+                        checked = uiState.settings.aiMasterEnabled,
+                        onCheckedChange = onAiMasterChange,
                     )
-                    PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    SettingsSwitchRow(
-                        title = tr("AI 翻译", "AI Translation"),
-                        subtitle = tr("在邮件详情页提供一键原位翻译，完整保留图片与排版。", "Translate emails in-place while preserving images and layout."),
-                        checked = uiState.settings.aiTranslateEnabled,
-                        onCheckedChange = onAiTranslateChange,
-                    )
-                    PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    SettingsPickerRow(
-                        title = tr("AI 翻译目标语言", "Translation Target"),
-                        value = uiState.settings.aiTranslateTargetLanguage,
-                        onClick = onCycleAiTranslateLanguage,
-                    )
-                    PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    SettingsSwitchRow(
-                        title = tr("智能命名", "Smart Subject Naming"),
-                        subtitle = tr("写邮件时根据正文内容自动生成契合的邮件主题。", "Auto-generate an email subject from your draft body."),
-                        checked = uiState.settings.aiSmartNamingEnabled,
-                        onCheckedChange = onAiSmartNamingChange,
-                    )
-                    PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    SettingsNavRow(
-                        title = tr("接入 AI API", "AI API Providers"),
-                        subtitle = tr("DeepSeek / OpenAI / Claude / 自定义", "DeepSeek / OpenAI / Claude / Custom"),
-                        trailingText = apiStatusText,
-                    ) { showAiApiSheet = true }
+                    AnimatedVisibility(visible = uiState.settings.aiMasterEnabled) {
+                        Column {
+                            PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            SettingsSwitchRow(
+                                title = tr("AI 总结显示", "AI Email Summary"),
+                                subtitle = tr("阅读邮件时通过在线 AI API 自动提炼核心要点与待办事项。", "Summarize key points and action items using online AI APIs."),
+                                checked = uiState.settings.aiSummaryEnabled,
+                                onCheckedChange = onAiSummaryChange,
+                            )
+                            PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            SettingsSwitchRow(
+                                title = tr("AI 翻译", "AI Translation"),
+                                subtitle = tr("在邮件详情页提供一键原位翻译，完整保留图片与排版。", "Translate emails in-place while preserving images and layout."),
+                                checked = uiState.settings.aiTranslateEnabled,
+                                onCheckedChange = onAiTranslateChange,
+                            )
+                            PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            SettingsPickerRow(
+                                title = tr("AI 翻译目标语言", "Translation Target"),
+                                value = uiState.settings.aiTranslateTargetLanguage,
+                                onClick = onCycleAiTranslateLanguage,
+                            )
+                            PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            SettingsSwitchRow(
+                                title = tr("智能命名", "Smart Subject Naming"),
+                                subtitle = tr("写邮件时根据正文内容自动生成契合的邮件主题。", "Auto-generate an email subject from your draft body."),
+                                checked = uiState.settings.aiSmartNamingEnabled,
+                                onCheckedChange = onAiSmartNamingChange,
+                            )
+                            PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            SettingsNavRow(
+                                title = tr("接入 AI API", "AI API Providers"),
+                                subtitle = tr("DeepSeek / OpenAI / Claude / 自定义", "DeepSeek / OpenAI / Claude / Custom"),
+                                trailingText = apiStatusText,
+                            ) { showAiApiSheet = true }
+                        }
+                    }
                 }
             }
 
@@ -385,7 +413,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = lang.displayName(isEnglish),
+                                text = lang.displayName(appLang),
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -465,7 +493,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = mode.displayName(isEnglish),
+                                text = mode.displayName(appLang),
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,

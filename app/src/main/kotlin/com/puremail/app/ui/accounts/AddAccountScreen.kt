@@ -253,6 +253,26 @@ private fun ProviderPickerMenu(
                 )
                 PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
             }
+            presetsById["yahoo"]?.let { preset ->
+                BrandProviderRow(
+                    brandMark = "Y!",
+                    brandColor = Color(0xFF6001D2),
+                    title = tr("Yahoo 邮箱", "Yahoo Mail"),
+                    subtitle = "imap.mail.yahoo.com",
+                    onClick = { onSelectPreset(preset) },
+                )
+                PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            }
+            presetsById["yandex"]?.let { preset ->
+                BrandProviderRow(
+                    brandMark = "Я",
+                    brandColor = Color(0xFFFC3F1D),
+                    title = tr("Yandex 邮箱", "Yandex Mail"),
+                    subtitle = "imap.yandex.com",
+                    onClick = { onSelectPreset(preset) },
+                )
+                PureMailCardDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            }
 
             // Thunderbird Windows 扫码同步选项
             Row(
@@ -703,6 +723,8 @@ private fun localizedPresetName(preset: MailProviderPreset?, isEnglish: Boolean)
         "139" -> "China Mobile 139 Mail"
         "gmail" -> "Gmail"
         "outlook" -> "Outlook / Exchange"
+        "yahoo" -> "Yahoo Mail"
+        "yandex" -> "Yandex Mail"
         else -> preset.displayName
     }
 }

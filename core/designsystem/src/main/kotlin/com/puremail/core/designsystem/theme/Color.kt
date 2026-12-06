@@ -16,6 +16,13 @@ enum class PureMailThemeMode(val displayName: String, val displayNameEn: String)
     ;
 
     fun displayName(isEnglish: Boolean): String = if (isEnglish) displayNameEn else displayName
+
+    fun displayName(lang: ResolvedLanguage): String = when (this) {
+        SYSTEM -> trSync(lang, "随系统", "Follow System", "システムに従う", "시스템 설정")
+        LIGHT -> trSync(lang, "白天", "Light", "ライト", "라이트")
+        DARK -> trSync(lang, "黑夜", "Dark", "ダーク", "다크")
+        EYE_CARE -> trSync(lang, "护眼", "Eye Care", "アイケア", "눈 보호")
+    }
 }
 
 data class PureMailColorPalette(
